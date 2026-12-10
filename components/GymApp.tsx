@@ -1,0 +1,907 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  AppSettings,
+  BoxingWorkout,
+  CompletedBoxingLog,
+  CompletedNutritionLog,
+  CompletedRoutineLog,
+  CompletedSessionLog,
+  MealSystem,
+  WalkingSession,
+  WorkoutSystem,
+} from '@/lib/types';
+import {
+  localDb,
+  DEFAULT_SETTINGS,
+  DEFAULT_WORKOUT_SYSTEMS,
+  DEFAULT_MEAL_SYSTEMS,
+  DEFAULT_WALKING_SESSIONS,
+  DEFAULT_WORKOUT_LOGS,
+  DEFAULT_BOXING_WORKOUTS,
+  DEFAULT_BOXING_LOGS,
+  DEFAULT_NUTRITION_LOGS,
+  DEFAULT_ROUTINE_LOGS,
+} from '@/lib/storage';
+import { Navbar } from '@/components/Navbar';
+import { BottomNav, ActiveTab } from '@/components/BottomNav';
+import { RestTimer } from '@/components/RestTimer';
+import { PWARegister } from '@/components/PWARegister';
+import { WorkoutSystemView } from '@/components/workouts/WorkoutSystemView';
+import { BoxingSystemView } from '@/components/boxing/BoxingSystemView';
+import { MealSystemView } from '@/components/meals/MealSystemView';
+import { DailyRoutinesView } from '@/components/routines/DailyRoutinesView';
+import { HistoryView } from '@/components/history/HistoryView';
+import { SettingsView } from '@/components/settings/SettingsView';
+import { Sparkles, Check, Copy, FileText, Download, X, Dumbbell, UtensilsCrossed, Calendar, Cloud, CloudOff, AlertTriangle, LogIn, RefreshCw, ChevronRight } from 'lucide-react';
+import {
+  generateDailyReportText,
+  generateGymReportText,
+  generateNutritionReportText,
+  generateRoutinesReportText,
+  getTodayDateKey,
+  downloadLogsAsMarkdown,
+  downloadLogsAsJSON,
+  copyTextToClipboard,
+} from '@/lib/export-ai';
+
+import { soundManager } from '@/lib/sound';
+import { APP_THEMES } from '@/lib/themes';
+import { computeActiveMomentumStreak } from '@/lib/training-helpers';
+import { useFirebaseAuth } from '@/components/auth/FirebaseAuthProvider';
+import { useOnlineStatus } from '@/hooks/use-online';
+import { firebaseSync } from '@/lib/firebase-sync';
+import type { AppDataSnapshot, CloudSyncState } from '@/lib/firebase-sync-helpers';
+
+export function GymApp() {
+  const { user, authReady, openAuthModal } = useFirebaseAuth();
+  const isOnline = useOnlineStatus();
+  const [mounted, setMounted] = useState(false);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('workouts');
+  const [syncRevision, setSyncRevision] = useState(0);
+  const [syncState, setSyncState] = useState<CloudSyncState>(() => firebaseSync.getState());
+  const [signedOutBannerHidden, setSignedOutBannerHidden] = useState(false);
+  const reconciledUidRef = React.useRef<string | null>(null);
+
+  // Core App State
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [workoutSystems, setWorkoutSystems] = useState<WorkoutSystem[]>(DEFAULT_WORKOUT_SYSTEMS);
+  const [boxingWorkouts, setBoxingWorkouts] = useState<BoxingWorkout[]>(DEFAULT_BOXING_WORKOUTS);
+  const [boxingLogs, setBoxingLogs] = useState<CompletedBoxingLog[]>(DEFAULT_BOXING_LOGS);
+  const [mealSystems, setMealSystems] = useState<MealSystem[]>(DEFAULT_MEAL_SYSTEMS);
+  const [nutritionLogs, setNutritionLogs] = useState<CompletedNutritionLog[]>(DEFAULT_NUTRITION_LOGS);
+  const [routineLogs, setRoutineLogs] = useState<CompletedRoutineLog[]>(DEFAULT_ROUTINE_LOGS);
+  const [walkingSessions, setWalkingSessions] = useState<WalkingSession[]>(DEFAULT_WALKING_SESSIONS);
+  const [workoutLogs, setWorkoutLogs] = useState<CompletedSessionLog[]>(DEFAULT_WORKOUT_LOGS);
+
+  // Rest Timer State
+  const [restTrigger, setRestTrigger] = useState<{ id: string; seconds: number } | null>(null);
+  const [timerForceOpenTrigger, setTimerForceOpenTrigger] = useState<number>(0);
+
+  // Active workout session status (for full-screen mobile workout focus)
+  const [isWorkoutActive, setIsWorkoutActive] = useState<boolean>(false);
+  const [isBoxingActive, setIsBoxingActive] = useState<boolean>(false);
+
+  // AI Export Quick Modal State
+  const [isAIModalOpen, setIsAIModalOpen] = useState(false);
+  const [copiedExportType, setCopiedExportType] = useState<'gym' | 'nutrition' | 'routines' | 'combined' | null>(null);
+
+  // Load from Storage
+  useEffect(() => {
+    async function initData() {
+      try {
+        const [
+          savedSettings,
+          savedWorkouts,
+          savedMeals,
+          savedWalks,
+          savedLogs,
+          savedBoxingWorkouts,
+          savedBoxingLogs,
+          savedNutritionLogs,
+          savedRoutineLogs,
+        ] = await Promise.all([
+          localDb.loadSettings(),
+          localDb.loadWorkoutSystems(),
+          localDb.loadMealSystems(),
+          localDb.loadWalkingSessions(),
+          localDb.loadWorkoutLogs(),
+          localDb.loadBoxingWorkouts(),
+          localDb.loadBoxingLogs(),
+          localDb.loadNutritionLogs(),
+          localDb.loadRoutineLogs(),
+        ]);
+
+        setSettings(savedSettings);
+        setWorkoutSystems(savedWorkouts);
+        setMealSystems(savedMeals);
+        setWalkingSessions(savedWalks);
+        setWorkoutLogs(savedLogs);
+        setBoxingWorkouts(savedBoxingWorkouts);
+        setBoxingLogs(savedBoxingLogs);
+        setNutritionLogs(savedNutritionLogs);
+        setRoutineLogs(savedRoutineLogs);
+
+        // Request browser persistent storage lock to protect against phone storage cleaners
+        localDb.requestPersistentStorage();
+      } catch (e) {
+        console.error('Error loading data', e);
+      }
+    }
+    initData().finally(() => {
+      setMounted(true);
+    });
+  }, []);
+
+  // Subscribe to cloud sync engine status
+  useEffect(() => {
+    return firebaseSync.subscribe((next) => {
+      setSyncState(next);
+    });
+  }, []);
+
+  const applyRestoredSnapshotToState = (snapshot: Partial<AppDataSnapshot>) => {
+    if (snapshot.settings) setSettings(snapshot.settings);
+    if (snapshot.workoutSystems) setWorkoutSystems(snapshot.workoutSystems);
+    if (snapshot.mealSystems) setMealSystems(snapshot.mealSystems);
+    if (snapshot.walkingSessions) setWalkingSessions(snapshot.walkingSessions);
+    if (snapshot.workoutLogs) setWorkoutLogs(snapshot.workoutLogs);
+    if (snapshot.boxingWorkouts) setBoxingWorkouts(snapshot.boxingWorkouts);
+    if (snapshot.boxingLogs) setBoxingLogs(snapshot.boxingLogs);
+    if (snapshot.nutritionLogs) setNutritionLogs(snapshot.nutritionLogs);
+    if (snapshot.routineLogs) setRoutineLogs(snapshot.routineLogs);
+    setSyncRevision((prev) => prev + 1);
+  };
+
+  // Reconcile cloud and local IndexedDB mirror whenever auth state settles
+  useEffect(() => {
+    if (!mounted || !authReady) return;
+
+    if (!user) {
+      reconciledUidRef.current = null;
+      void firebaseSync.setActiveUser(null);
+      return;
+    }
+
+    if (reconciledUidRef.current === user.uid) return;
+    reconciledUidRef.current = user.uid;
+
+    let cancelled = false;
+    firebaseSync
+      .reconcileOnSignIn(user)
+      .then(({ restoredSnapshot }) => {
+        if (!cancelled && restoredSnapshot) {
+          applyRestoredSnapshotToState(restoredSnapshot);
+        }
+      })
+      .catch((err) => {
+        console.warn('Cloud reconciliation note:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mounted, authReady, user]);
+
+  const handleUpdateSettings = (newSettings: AppSettings) => {
+    setSettings(newSettings);
+    localDb.saveSettings(newSettings);
+    firebaseSync.queueSettingsSync(newSettings);
+  };
+
+  const handleUpdateWorkoutSystems = (newSystems: WorkoutSystem[]) => {
+    setWorkoutSystems(newSystems);
+    localDb.saveWorkoutSystems(newSystems);
+    firebaseSync.queueWorkoutSystemsSync(newSystems);
+  };
+
+  const handleUpdateMealSystems = (newMeals: MealSystem[]) => {
+    setMealSystems(newMeals);
+    localDb.saveMealSystems(newMeals);
+    firebaseSync.queueMealSystemsSync(newMeals);
+  };
+
+  const handleUpdateWalkingSessions = (newWalks: WalkingSession[]) => {
+    const prevIds = new Set(walkingSessions.map((w) => w.id));
+    const nextIds = new Set(newWalks.map((w) => w.id));
+
+    setWalkingSessions(newWalks);
+    localDb.saveWalkingSessions(newWalks);
+
+    for (const walk of newWalks) {
+      if (!prevIds.has(walk.id)) {
+        void firebaseSync.syncWalkingSessionImmediate(walk);
+      }
+    }
+    for (const prev of walkingSessions) {
+      if (!nextIds.has(prev.id)) {
+        void firebaseSync.deleteWalkingSessionImmediate(prev.id);
+      }
+    }
+  };
+
+  const handleSaveSessionLog = (log: CompletedSessionLog) => {
+    const updated = [log, ...workoutLogs];
+    setWorkoutLogs(updated);
+    localDb.saveWorkoutLogs(updated);
+    void firebaseSync.syncWorkoutLogImmediate(log);
+  };
+
+  const handleDeleteLog = (logId: string) => {
+    const updated = workoutLogs.filter((l) => l.id !== logId);
+    setWorkoutLogs(updated);
+    localDb.saveWorkoutLogs(updated);
+    void firebaseSync.deleteWorkoutLogImmediate(logId);
+  };
+
+  const handleUpdateBoxingWorkouts = (newBoxing: BoxingWorkout[]) => {
+    setBoxingWorkouts(newBoxing);
+    localDb.saveBoxingWorkouts(newBoxing);
+    firebaseSync.queueBoxingWorkoutsSync(newBoxing);
+  };
+
+  const handleSaveBoxingLog = (log: CompletedBoxingLog) => {
+    const updated = [log, ...boxingLogs];
+    setBoxingLogs(updated);
+    localDb.saveBoxingLogs(updated);
+    void firebaseSync.syncBoxingLogImmediate(log);
+  };
+
+  const handleDeleteBoxingLog = (logId: string) => {
+    const updated = boxingLogs.filter((l) => l.id !== logId);
+    setBoxingLogs(updated);
+    localDb.saveBoxingLogs(updated);
+    void firebaseSync.deleteBoxingLogImmediate(logId);
+  };
+
+  const handleSaveNutritionLog = (log: CompletedNutritionLog) => {
+    // Replace if same date already exists so finishing today updates today's entry cleanly
+    const filtered = nutritionLogs.filter((n) => n.date !== log.date);
+    const updated = [log, ...filtered];
+    setNutritionLogs(updated);
+    localDb.saveNutritionLogs(updated);
+    void firebaseSync.syncNutritionLogImmediate(log);
+  };
+
+  const handleDeleteNutritionLog = (logId: string) => {
+    const target = nutritionLogs.find((n) => n.id === logId);
+    const updated = nutritionLogs.filter((n) => n.id !== logId);
+    setNutritionLogs(updated);
+    localDb.saveNutritionLogs(updated);
+    void firebaseSync.deleteNutritionLogImmediate(target?.date || logId);
+  };
+
+  const handleSaveRoutineLog = (log: CompletedRoutineLog) => {
+    const filtered = routineLogs.filter((r) => r.date !== log.date);
+    const updated = [log, ...filtered];
+    setRoutineLogs(updated);
+    localDb.saveRoutineLogs(updated);
+    void firebaseSync.syncRoutineLogImmediate(log);
+  };
+
+  const handleDeleteRoutineLog = (logId: string) => {
+    const target = routineLogs.find((r) => r.id === logId);
+    const updated = routineLogs.filter((r) => r.id !== logId);
+    setRoutineLogs(updated);
+    localDb.saveRoutineLogs(updated);
+    void firebaseSync.deleteRoutineLogImmediate(target?.date || logId);
+  };
+
+  const handleRestoreFullData = async () => {
+    const [
+      savedSettings,
+      savedWorkouts,
+      savedMeals,
+      savedWalks,
+      savedLogs,
+      savedBoxingWorkouts,
+      savedBoxingLogs,
+      savedNutritionLogs,
+      savedRoutineLogs,
+    ] = await Promise.all([
+      localDb.loadSettings(),
+      localDb.loadWorkoutSystems(),
+      localDb.loadMealSystems(),
+      localDb.loadWalkingSessions(),
+      localDb.loadWorkoutLogs(),
+      localDb.loadBoxingWorkouts(),
+      localDb.loadBoxingLogs(),
+      localDb.loadNutritionLogs(),
+      localDb.loadRoutineLogs(),
+    ]);
+
+    setSettings(savedSettings);
+    setWorkoutSystems(savedWorkouts);
+    setMealSystems(savedMeals);
+    setWalkingSessions(savedWalks);
+    setWorkoutLogs(savedLogs);
+    setBoxingWorkouts(savedBoxingWorkouts);
+    setBoxingLogs(savedBoxingLogs);
+    setNutritionLogs(savedNutritionLogs);
+    setRoutineLogs(savedRoutineLogs);
+    setSyncRevision((prev) => prev + 1);
+
+    if (user) {
+      const snapshot = await firebaseSync.collectCurrentLocalSnapshot();
+      await firebaseSync.syncRestoredBackupImmediate(snapshot);
+    }
+  };
+
+  const handleSyncNow = async (): Promise<boolean> => {
+    if (!user) {
+      openAuthModal();
+      return false;
+    }
+    return firebaseSync.flushPendingQueue(user.uid);
+  };
+
+  const handleRestoreFromCloud = async (): Promise<boolean> => {
+    if (!user) {
+      openAuthModal();
+      return false;
+    }
+    const restored = await firebaseSync.restoreFromCloud(user);
+    if (restored) {
+      applyRestoredSnapshotToState(restored);
+      return true;
+    }
+    return false;
+  };
+
+  const handleTriggerRestTimer = (seconds: number) => {
+    if (settings.restTimerEnabled === false) return;
+    setRestTrigger({
+      id: `${Date.now()}`,
+      seconds: seconds || settings.defaultRestSeconds || 90,
+    });
+  };
+
+  const handleOpenTimer = () => {
+    if (settings.restTimerEnabled === false) return;
+    setTimerForceOpenTrigger(Date.now());
+  };
+
+  const isTimerEnabled = settings.restTimerEnabled !== false;
+  const activeTheme =
+    APP_THEMES.find((t) => t.id === (settings.themeId || 'gold')) || APP_THEMES[0];
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    root.style.setProperty('--theme-accent', activeTheme.accent);
+    root.style.setProperty('--theme-accent-light', activeTheme.accentLight);
+    root.style.setProperty('--theme-accent-hover', activeTheme.accentHover);
+    root.style.setProperty('--theme-accent-dark', activeTheme.accentDark);
+    root.style.setProperty('--theme-bg-base', activeTheme.bgBase);
+    root.style.setProperty('--theme-bg-card', activeTheme.bgCard);
+    root.style.setProperty('--theme-bg-surface', activeTheme.bgSurface);
+    root.style.setProperty('--theme-bg-elevated', activeTheme.bgElevated);
+  }, [activeTheme]);
+
+  const momentum = useMemo(
+    () =>
+      computeActiveMomentumStreak({
+        workoutLogs,
+        boxingLogs,
+        nutritionLogs,
+        routineLogs,
+        walkingSessions,
+      }),
+    [workoutLogs, boxingLogs, nutritionLogs, routineLogs, walkingSessions]
+  );
+
+  if (!mounted) {
+    return (
+      <div className="min-h-screen bg-[#0b0b0e] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-9 w-9 animate-spin rounded-full border-2 border-[#d4b26f] border-t-transparent" />
+          <span className="font-mono text-xs uppercase tracking-widest text-[#d4b26f]/80">Loading Osama App...</span>
+        </div>
+      </div>
+    );
+  }
+
+  const currentSys = workoutSystems.find((s) => s.isCurrent) || workoutSystems[0];
+  const activeDay = currentSys?.days[0];
+  const pendingSets = activeDay
+    ? activeDay.exercises
+        .filter((ex) => !ex.disabled)
+        .reduce((acc, ex) => acc + ex.sets.filter((s) => !s.completed).length, 0)
+    : 0;
+
+  return (
+    <div className="min-h-screen bg-[#0b0b0e] text-[#ededf0] flex flex-col font-sans selection:bg-[#d4b26f]/30 selection:text-[#fae5b5]">
+      {/* PWA Service Worker */}
+      <PWARegister />
+
+      {/* Top Navbar */}
+      <Navbar
+        onOpenAIExport={() => setIsAIModalOpen(true)}
+        onOpenTimer={isTimerEnabled ? handleOpenTimer : undefined}
+        streakDays={momentum.streakDays}
+        activeDaysLast7={momentum.activeDaysLast7}
+        currentThemeId={settings.themeId || 'gold'}
+        onSelectTheme={(themeId) =>
+          handleUpdateSettings({ ...settings, themeId })
+        }
+        syncState={syncState}
+        isSignedIn={Boolean(user)}
+        authReady={authReady}
+        userEmail={user?.email ?? null}
+        onOpenCloudSync={() => {
+          if (!user) {
+            openAuthModal();
+          } else {
+            setActiveTab('settings');
+            if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }}
+      />
+
+      {/* Persistent Firebase Account & Email Status Bar (hidden only during active full-screen workout/boxing) */}
+      {authReady &&
+        !(
+          (isWorkoutActive && activeTab === 'workouts') ||
+          (isBoxingActive && activeTab === 'boxing')
+        ) && (
+          <div className="mx-auto w-full max-w-[430px] px-3.5 pt-2.5">
+            {user ? (
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playClickPop();
+                  setActiveTab('settings');
+                  if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition active:scale-[0.99] cursor-pointer ${
+                  !isOnline || (syncState.status === 'offline' && syncState.pendingCount > 0)
+                    ? 'border-amber-500/35 bg-amber-500/10'
+                    : 'border-emerald-500/25 bg-[#121217] hover:border-emerald-400/45'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <span className="relative flex h-2 w-2 shrink-0">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        !isOnline || syncState.status === 'offline'
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400'
+                      }`}
+                    />
+                  </span>
+                  <div className="min-w-0 flex-1 truncate text-[11px]">
+                    <span className="font-bold text-zinc-400">Firebase: </span>
+                    <span className="font-bold text-white">
+                      {user.email || user.displayName || 'Signed In'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {syncState.status === 'syncing' ? (
+                    <span className="flex items-center gap-1 text-[10px] font-bold text-[#eed891]">
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                      Syncing
+                    </span>
+                  ) : !isOnline || syncState.status === 'offline' ? (
+                    <span className="flex items-center gap-1 text-[10px] font-bold text-amber-300">
+                      <CloudOff className="w-3 h-3" />
+                      {syncState.pendingCount > 0 ? `${syncState.pendingCount} Queued` : 'Offline'}
+                    </span>
+                  ) : (
+                    <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-400">
+                      <Cloud className="w-3 h-3" />
+                      Synced
+                    </span>
+                  )}
+                  <ChevronRight className="w-3 h-3 text-zinc-500" />
+                </div>
+              </button>
+            ) : !signedOutBannerHidden ? (
+              <div className="w-full flex items-center justify-between gap-2 rounded-xl border border-amber-400/45 bg-amber-500/12 px-3 py-2">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-extrabold text-amber-200 leading-tight">
+                      Not signed in to Firebase
+                    </div>
+                    <div className="text-[10px] text-amber-200/80 truncate leading-tight mt-0.5">
+                      Saved on this device only — sign in to protect exercises
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playClickPop();
+                      openAuthModal();
+                    }}
+                    className="flex items-center gap-1 rounded-lg bg-[#d4b26f] px-2.5 py-1.5 text-[10px] font-black uppercase text-black hover:bg-[#e2c487] active:scale-95 transition cursor-pointer"
+                  >
+                    <LogIn className="w-3 h-3 stroke-[2.5]" />
+                    <span>Sign In</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSignedOutBannerHidden(true)}
+                    className="flex h-6 w-6 items-center justify-center rounded-lg text-amber-200/70 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                    title="Hide reminder for this session"
+                    aria-label="Hide reminder for this session"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        )}
+
+      {/* Main View Area - Persistent Tab Views (Never unmounted so active workouts, timers, and notes are 100% preserved) */}
+      <main className="mx-auto w-full max-w-[430px] flex-1 px-3.5 pt-3.5">
+        <div className={activeTab === 'workouts' ? 'block' : 'hidden'}>
+          <WorkoutSystemView
+            systems={workoutSystems}
+            settings={settings}
+            workoutLogs={workoutLogs}
+            onUpdateSystems={handleUpdateWorkoutSystems}
+            onSaveSessionLog={handleSaveSessionLog}
+            onTriggerRestTimer={handleTriggerRestTimer}
+            onOpenTimer={isTimerEnabled ? handleOpenTimer : undefined}
+            onOpenAIExport={() => setIsAIModalOpen(true)}
+            onActiveSessionChange={setIsWorkoutActive}
+          />
+        </div>
+
+        <div className={activeTab === 'boxing' ? 'block' : 'hidden'}>
+          <BoxingSystemView
+            workouts={boxingWorkouts}
+            boxingLogs={boxingLogs}
+            settings={settings}
+            onUpdateWorkouts={handleUpdateBoxingWorkouts}
+            onSaveBoxingLog={handleSaveBoxingLog}
+            onDeleteBoxingLog={handleDeleteBoxingLog}
+            onUpdateSettings={handleUpdateSettings}
+            onActiveSessionChange={setIsBoxingActive}
+          />
+        </div>
+
+        <div className={activeTab === 'routines' ? 'block' : 'hidden'}>
+          <DailyRoutinesView
+            onTriggerRestTimer={handleTriggerRestTimer}
+            userName={settings.userName}
+            weightUnit={settings.weightUnit}
+            routineLogs={routineLogs}
+            onSaveRoutineLog={handleSaveRoutineLog}
+            onDeleteRoutineLog={handleDeleteRoutineLog}
+            syncRevision={syncRevision}
+          />
+        </div>
+
+        <div className={activeTab === 'meals' ? 'block' : 'hidden'}>
+          <MealSystemView
+            mealSystems={mealSystems}
+            walkingSessions={walkingSessions}
+            nutritionLogs={nutritionLogs}
+            settings={settings}
+            onUpdateMealSystems={handleUpdateMealSystems}
+            onUpdateWalkingSessions={handleUpdateWalkingSessions}
+            onSaveNutritionLog={handleSaveNutritionLog}
+            onDeleteNutritionLog={handleDeleteNutritionLog}
+            syncRevision={syncRevision}
+          />
+        </div>
+
+        <div className={activeTab === 'history' ? 'block' : 'hidden'}>
+          <HistoryView
+            workoutLogs={workoutLogs}
+            boxingLogs={boxingLogs}
+            nutritionLogs={nutritionLogs}
+            routineLogs={routineLogs}
+            mealSystems={mealSystems}
+            workoutSystems={workoutSystems}
+            walkingSessions={walkingSessions}
+            settings={settings}
+            onDeleteLog={handleDeleteLog}
+            onDeleteBoxingLog={handleDeleteBoxingLog}
+            onDeleteNutritionLog={handleDeleteNutritionLog}
+            onDeleteRoutineLog={handleDeleteRoutineLog}
+            onOpenSettingsBackup={() => {
+              setActiveTab('settings');
+              if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        </div>
+
+        <div className={activeTab === 'settings' ? 'block' : 'hidden'}>
+          <SettingsView
+            settings={settings}
+            workoutSystems={workoutSystems}
+            mealSystems={mealSystems}
+            walkingSessions={walkingSessions}
+            workoutLogs={workoutLogs}
+            boxingWorkouts={boxingWorkouts}
+            boxingLogs={boxingLogs}
+            nutritionLogs={nutritionLogs}
+            routineLogs={routineLogs}
+            onUpdateSettings={handleUpdateSettings}
+            onRestoreFullData={handleRestoreFullData}
+            syncState={syncState}
+            onSyncNow={handleSyncNow}
+            onRestoreFromCloud={handleRestoreFromCloud}
+          />
+        </div>
+      </main>
+
+      {/* Dynamic Rest Timer */}
+      {isTimerEnabled && (
+        <RestTimer
+          initialSeconds={settings.defaultRestSeconds}
+          restBetweenSetsSeconds={settings.restBetweenSetsSeconds ?? 90}
+          restBetweenExercisesSeconds={settings.restBetweenExercisesSeconds ?? 150}
+          soundEnabled={settings.soundEnabled}
+          startMinimized={settings.restTimerStartMinimized ?? true}
+          onToggleStartMinimized={(val) =>
+            handleUpdateSettings({ ...settings, restTimerStartMinimized: val })
+          }
+          triggerStart={restTrigger}
+          forceOpenTrigger={timerForceOpenTrigger}
+        />
+      )}
+
+      {/* Docked Mobile Navigation (hidden during active workout or active boxing session to give 100% focus and space to workout actions) */}
+      {!(
+        (isWorkoutActive && activeTab === 'workouts') ||
+        (isBoxingActive && activeTab === 'boxing')
+      ) && (
+        <BottomNav
+          activeTab={activeTab}
+          onTabChange={(tab) => {
+            setActiveTab(tab);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          pendingSetsCount={pendingSets}
+        />
+      )}
+
+      {/* AI Quick Modal */}
+      {isAIModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-in fade-in">
+          <div className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#14141a] p-5 shadow-2xl text-white">
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <div className="flex items-center gap-2">
+                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#d4b26f]/15 text-[#d4b26f]">
+                  <Sparkles className="h-4 w-4" />
+                </div>
+                <h3 className="text-sm font-bold uppercase tracking-wider">AI Training Export</h3>
+              </div>
+              <button
+                onClick={() => setIsAIModalOpen(false)}
+                className="text-zinc-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="mt-3 text-xs text-zinc-400 leading-relaxed">
+              Copy coach-ready reports instantly. Gym and Nutrition are fully decoupled so morning workouts never falsely report evening meals as skipped.
+            </p>
+
+            <div className="mt-4 space-y-2">
+              {/* Button 1: Dedicated Pure Gym & Boxing Report */}
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = generateGymReportText({
+                    dateKey: getTodayDateKey(),
+                    userName: settings.userName,
+                    unit: settings.weightUnit,
+                    workoutLogs,
+                    boxingLogs,
+                    workoutSystems,
+                  });
+                  const success = await copyTextToClipboard(text);
+                  if (success) {
+                    setCopiedExportType('gym');
+                    soundManager.playClickPop();
+                    setTimeout(() => setCopiedExportType(null), 2200);
+                  }
+                }}
+                className="w-full flex items-center justify-between gap-2 rounded-xl bg-gradient-to-r from-[#d4b26f] to-[#eed891] px-3.5 py-3 text-xs font-black uppercase text-black hover:opacity-95 active:scale-95 transition cursor-pointer shadow-md"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Dumbbell className="w-4 h-4 shrink-0 stroke-[2.5]" />
+                  <span className="truncate">
+                    {copiedExportType === 'gym' ? 'Gym Report Copied!' : 'Copy Gym & Boxing Report'}
+                  </span>
+                </div>
+                {copiedExportType === 'gym' ? (
+                  <Check className="w-4 h-4 stroke-[3] shrink-0" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                )}
+              </button>
+
+              {/* Button 2: Dedicated Pure Nutrition Report */}
+              <button
+                type="button"
+                onClick={async () => {
+                  const currentMealSys =
+                    mealSystems.find((s) => s.isCurrent) || mealSystems[0] || null;
+                  const text = generateNutritionReportText({
+                    dateKey: getTodayDateKey(),
+                    userName: settings.userName,
+                    nutritionLogs,
+                    currentMealSystem: currentMealSys,
+                    walkingSessions,
+                  });
+                  const success = await copyTextToClipboard(text);
+                  if (success) {
+                    setCopiedExportType('nutrition');
+                    soundManager.playClickPop();
+                    setTimeout(() => setCopiedExportType(null), 2200);
+                  }
+                }}
+                className="w-full flex items-center justify-between gap-2 rounded-xl border border-[#70b8ff]/40 bg-[#70b8ff]/15 px-3.5 py-3 text-xs font-black uppercase text-[#9ed0ff] hover:bg-[#70b8ff]/25 active:scale-95 transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <UtensilsCrossed className="w-4 h-4 shrink-0 stroke-[2.5]" />
+                  <span className="truncate">
+                    {copiedExportType === 'nutrition' ? 'Nutrition Copied!' : 'Copy Nutrition & Diet Report'}
+                  </span>
+                </div>
+                {copiedExportType === 'nutrition' ? (
+                  <Check className="w-4 h-4 stroke-[3] shrink-0" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                )}
+              </button>
+
+              {/* Button 3: Dedicated Daily Routines & Habits Report */}
+              <button
+                type="button"
+                onClick={async () => {
+                  const today = getTodayDateKey();
+                  const curRoutines = await localDb.loadDailyRoutines();
+                  const curGrip = await localDb.loadHandGripReps(today);
+                  const text = generateRoutinesReportText({
+                    dateKey: today,
+                    userName: settings.userName,
+                    routines: curRoutines,
+                    handGripReps: curGrip,
+                  });
+                  const success = await copyTextToClipboard(text);
+                  if (success) {
+                    setCopiedExportType('routines');
+                    soundManager.playClickPop();
+                    setTimeout(() => setCopiedExportType(null), 2200);
+                  }
+                }}
+                className="w-full flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-3 text-xs font-black uppercase text-amber-300 hover:bg-amber-500/25 active:scale-95 transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Sparkles className="w-4 h-4 shrink-0 stroke-[2.5] text-[#d4b26f]" />
+                  <span className="truncate">
+                    {copiedExportType === 'routines' ? 'Routines Copied!' : 'Copy Daily Routines Report'}
+                  </span>
+                </div>
+                {copiedExportType === 'routines' ? (
+                  <Check className="w-4 h-4 stroke-[3] shrink-0 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                )}
+              </button>
+
+              {/* Button 4: Combined Full Day Report */}
+              <button
+                type="button"
+                onClick={async () => {
+                  const today = getTodayDateKey();
+                  const currentMealSys =
+                    mealSystems.find((s) => s.isCurrent) || mealSystems[0] || null;
+                  const curRoutines = await localDb.loadDailyRoutines();
+                  const curGrip = await localDb.loadHandGripReps(today);
+                  const text = generateDailyReportText({
+                    dateKey: today,
+                    userName: settings.userName,
+                    unit: settings.weightUnit,
+                    workoutLogs,
+                    boxingLogs,
+                    nutritionLogs,
+                    currentMealSystem: currentMealSys,
+                    workoutSystems,
+                    walkingSessions,
+                    routines: curRoutines,
+                    handGripReps: curGrip,
+                  });
+                  const success = await copyTextToClipboard(text);
+                  if (success) {
+                    setCopiedExportType('combined');
+                    soundManager.playClickPop();
+                    setTimeout(() => setCopiedExportType(null), 2200);
+                  }
+                }}
+                className="w-full flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#1b1b22] px-3.5 py-2.5 text-xs font-bold text-zinc-300 hover:text-white hover:bg-white/[0.06] active:scale-95 transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Calendar className="w-4 h-4 shrink-0 text-[#d4b26f]" />
+                  <span className="truncate">
+                    {copiedExportType === 'combined' ? 'Combined Report Copied!' : 'Copy Full Day Report'}
+                  </span>
+                </div>
+                {copiedExportType === 'combined' ? (
+                  <Check className="w-4 h-4 stroke-[3] shrink-0 text-[#eed891]" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                )}
+              </button>
+
+              <button
+                onClick={() => {
+                  const currentMealSys =
+                    mealSystems.find((s) => s.isCurrent) || mealSystems[0] || null;
+                  downloadLogsAsMarkdown(
+                    workoutLogs,
+                    settings.userName,
+                    settings.weightUnit,
+                    boxingLogs,
+                    nutritionLogs,
+                    currentMealSys,
+                    workoutSystems,
+                    routineLogs
+                  );
+                  soundManager.playClickPop();
+                }}
+                className="w-full flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#181820] py-2.5 text-xs font-bold text-zinc-200 hover:text-white cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 text-[#d4b26f]" />
+                <span>Download Full Report (.md)</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  downloadLogsAsJSON(
+                    workoutLogs,
+                    settings.userName,
+                    boxingLogs,
+                    nutritionLogs,
+                    workoutSystems,
+                    mealSystems,
+                    routineLogs
+                  );
+                  soundManager.playClickPop();
+                }}
+                className="w-full flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#181820] py-2.5 text-xs font-bold text-zinc-200 hover:text-white cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#eed891]" />
+                <span>Download JSON Data</span>
+              </button>
+            </div>
+
+            <div className="mt-4 pt-3 border-t border-white/10 flex justify-between items-center text-xs">
+              <button
+                onClick={() => {
+                  setIsAIModalOpen(false);
+                  setActiveTab('history');
+                }}
+                className="text-[#eed891] hover:underline font-bold"
+              >
+                View Analytics & History →
+              </button>
+
+              <button
+                onClick={() => setIsAIModalOpen(false)}
+                className="text-zinc-500 hover:text-zinc-300"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

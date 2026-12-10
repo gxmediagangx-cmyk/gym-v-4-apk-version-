@@ -1,0 +1,356 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private root user profile metadata for an authenticated athlete.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Account email address if available.",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional display name.",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "createdAt", "updatedAt"]
+    },
+    "UserSettingsDoc": {
+      "title": "User App Settings",
+      "description": "User preferences matching AppSettings in lib/types.ts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 64 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "weightUnit": { "type": "string", "enum": ["kg", "lbs"] },
+        "themeId": { "type": "string", "maxLength": 64 },
+        "overloadRepStep": { "type": "number" },
+        "overloadRepCeiling": { "type": "number" },
+        "overloadRepFloor": { "type": "number" },
+        "overloadWeightStep": { "type": "number" },
+        "restTimerEnabled": { "type": "boolean" },
+        "defaultRestSeconds": { "type": "number" },
+        "restBetweenSetsSeconds": { "type": "number" },
+        "restBetweenExercisesSeconds": { "type": "number" },
+        "autoStartRestOnCheck": { "type": "boolean" },
+        "restTimerStartMinimized": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "vibrateEnabled": { "type": "boolean" },
+        "boxingAudioCuesEnabled": { "type": "boolean" },
+        "dailyStepGoal": { "type": "number" },
+        "dailyWaterGoalMl": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "userName", "weightUnit", "restTimerEnabled", "defaultRestSeconds", "autoStartRestOnCheck", "soundEnabled", "createdAt", "updatedAt"]
+    },
+    "WorkoutSystemDoc": {
+      "title": "Workout Split System",
+      "description": "Training split containing days, exercises, sets, cues, notes, warnings, and per-day disabled flags.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "isCurrent": { "type": "boolean" },
+        "systemCreatedAt": { "type": "string", "maxLength": 64 },
+        "days": { "type": "array", "description": "Ordered array of WorkoutDay objects." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "name", "isCurrent", "days", "createdAt", "updatedAt"]
+    },
+    "MealSystemDoc": {
+      "title": "Meal Plan System",
+      "description": "Nutrition plan matching MealSystem in lib/types.ts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "isCurrent": { "type": "boolean" },
+        "targetCalories": { "type": "number" },
+        "targetProtein": { "type": "number" },
+        "targetCarbs": { "type": "number" },
+        "targetFats": { "type": "number" },
+        "meals": { "type": "array" },
+        "waterCount": { "type": "number" },
+        "waterTarget": { "type": "number" },
+        "wakeTime": { "type": "string", "maxLength": 32 },
+        "sleepTime": { "type": "string", "maxLength": 32 },
+        "morningWeight": { "type": "number" },
+        "supplements": { "type": "array" },
+        "deletedMealIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "name", "isCurrent", "targetCalories", "targetProtein", "targetCarbs", "targetFats", "meals", "createdAt", "updatedAt"]
+    },
+    "BoxingWorkoutDoc": {
+      "title": "Boxing Workout Plan",
+      "description": "Boxing session plan matching BoxingWorkout in lib/types.ts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "mode": { "type": "string", "enum": ["solo", "partner"] },
+        "defaultRoundSeconds": { "type": "number" },
+        "defaultRestSeconds": { "type": "number" },
+        "drills": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "name", "mode", "defaultRoundSeconds", "defaultRestSeconds", "drills", "createdAt", "updatedAt"]
+    },
+    "DailyRoutineDoc": {
+      "title": "Daily Routine Item",
+      "description": "Morning or night habit item matching DailyRoutineItem in lib/types.ts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "routineType": { "type": "string", "enum": ["morning", "night"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 64 },
+        "trackingMode": { "type": "string", "maxLength": 64 },
+        "durationMinutes": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "restSeconds": { "type": "number" },
+        "weight": { "type": "number" },
+        "targetReps": { "type": "number" },
+        "targetSets": { "type": "number" },
+        "cues": { "type": "string", "maxLength": 2000 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "warning": { "type": "string", "maxLength": 1000 },
+        "sets": { "type": "array" },
+        "completed": { "type": "boolean" },
+        "isEssential": { "type": "boolean" },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "routineType", "title", "category", "completed", "order", "createdAt", "updatedAt"]
+    },
+    "DailyStateDoc": {
+      "title": "Daily Transient State",
+      "description": "Per-date hand grip reps, routine checks, and sleep/weight metrics.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 32 },
+        "date": { "type": "string", "maxLength": 16 },
+        "handGripReps": { "type": "number" },
+        "routineChecks": { "type": "object" },
+        "wakeTime": { "type": "string", "maxLength": 32 },
+        "sleepTime": { "type": "string", "maxLength": 32 },
+        "morningWeight": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "date", "handGripReps", "createdAt", "updatedAt"]
+    },
+    "WorkoutLogDoc": {
+      "title": "Completed Workout Session Log",
+      "description": "Individual completed strength workout record matching CompletedSessionLog.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "systemId": { "type": "string", "maxLength": 128 },
+        "systemName": { "type": "string", "maxLength": 160 },
+        "dayId": { "type": "string", "maxLength": 128 },
+        "dayTitle": { "type": "string", "maxLength": 200 },
+        "variant": { "type": "string", "maxLength": 32 },
+        "variantLabel": { "type": "string", "maxLength": 120 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "startTime": { "type": "string", "maxLength": 32 },
+        "endTime": { "type": "string", "maxLength": 32 },
+        "durationMinutes": { "type": "number" },
+        "totalVolume": { "type": "number" },
+        "totalSetsCompleted": { "type": "number" },
+        "totalRepsCompleted": { "type": "number" },
+        "sessionVibe": { "type": "string", "enum": ["strong", "tired", "rushed", "deload"] },
+        "exercises": { "type": "array" },
+        "userNotes": { "type": "string", "maxLength": 5000 },
+        "overloadNotes": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "systemId", "systemName", "dayId", "dayTitle", "completedAt", "durationMinutes", "totalVolume", "totalSetsCompleted", "totalRepsCompleted", "exercises", "createdAt", "updatedAt"]
+    },
+    "BoxingLogDoc": {
+      "title": "Completed Boxing Session Log",
+      "description": "Individual completed boxing session matching CompletedBoxingLog.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "workoutId": { "type": "string", "maxLength": 128 },
+        "workoutName": { "type": "string", "maxLength": 160 },
+        "mode": { "type": "string", "enum": ["solo", "partner"] },
+        "partnerName": { "type": "string", "maxLength": 120 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "startTime": { "type": "string", "maxLength": 32 },
+        "endTime": { "type": "string", "maxLength": 32 },
+        "durationMinutes": { "type": "number" },
+        "totalRoundsCompleted": { "type": "number" },
+        "totalDrillsCompleted": { "type": "number" },
+        "drills": { "type": "array" },
+        "userNotes": { "type": "string", "maxLength": 5000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "workoutId", "workoutName", "mode", "completedAt", "durationMinutes", "totalRoundsCompleted", "totalDrillsCompleted", "drills", "createdAt", "updatedAt"]
+    },
+    "NutritionLogDoc": {
+      "title": "Daily Nutrition Log",
+      "description": "Individual daily nutrition record matching CompletedNutritionLog.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 32 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "systemId": { "type": "string", "maxLength": 128 },
+        "systemName": { "type": "string", "maxLength": 160 },
+        "routineName": { "type": "string", "maxLength": 160 },
+        "wakeTime": { "type": "string", "maxLength": 32 },
+        "sleepTime": { "type": "string", "maxLength": 32 },
+        "sleepDurationMinutes": { "type": "number" },
+        "morningWeight": { "type": "number" },
+        "mealsCompletedCount": { "type": "number" },
+        "totalMealsCount": { "type": "number" },
+        "totalCalories": { "type": "number" },
+        "totalProtein": { "type": "number" },
+        "totalCarbs": { "type": "number" },
+        "totalFats": { "type": "number" },
+        "meals": { "type": "array" },
+        "waterGlasses": { "type": "number" },
+        "waterTarget": { "type": "number" },
+        "supplements": { "type": "array" },
+        "userNotes": { "type": "string", "maxLength": 5000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "date", "completedAt", "systemId", "systemName", "mealsCompletedCount", "totalMealsCount", "meals", "waterGlasses", "waterTarget", "supplements", "createdAt", "updatedAt"]
+    },
+    "RoutineLogDoc": {
+      "title": "Daily Routine Log",
+      "description": "Individual daily routine log matching CompletedRoutineLog.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 32 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "morningCompletedCount": { "type": "number" },
+        "morningTotalCount": { "type": "number" },
+        "nightCompletedCount": { "type": "number" },
+        "nightTotalCount": { "type": "number" },
+        "handGripReps": { "type": "number" },
+        "handGripTarget": { "type": "number" },
+        "totalSetsCompleted": { "type": "number" },
+        "totalRepsCompleted": { "type": "number" },
+        "items": { "type": "array" },
+        "userNotes": { "type": "string", "maxLength": 5000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "date", "completedAt", "morningCompletedCount", "morningTotalCount", "nightCompletedCount", "nightTotalCount", "handGripReps", "handGripTarget", "totalSetsCompleted", "totalRepsCompleted", "items", "createdAt", "updatedAt"]
+    },
+    "WalkingSessionDoc": {
+      "title": "Walking Session Log",
+      "description": "Individual walking session matching WalkingSession.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 32 },
+        "time": { "type": "string", "maxLength": 32 },
+        "label": { "type": "string", "maxLength": 200 },
+        "durationMinutes": { "type": "number" },
+        "steps": { "type": "number" },
+        "distanceKm": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "id", "date", "time", "label", "durationMinutes", "steps", "distanceKm", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account root document owned strictly by userId."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettingsDoc" },
+      "description": "Single app settings document ('main') owned by userId."
+    },
+    "/users/{userId}/workoutSystems/{systemId}": {
+      "schema": { "$ref": "#/entities/WorkoutSystemDoc" },
+      "description": "Individual workout split documents owned by userId."
+    },
+    "/users/{userId}/mealSystems/{systemId}": {
+      "schema": { "$ref": "#/entities/MealSystemDoc" },
+      "description": "Individual meal plan documents owned by userId."
+    },
+    "/users/{userId}/boxingWorkouts/{workoutId}": {
+      "schema": { "$ref": "#/entities/BoxingWorkoutDoc" },
+      "description": "Individual boxing routine documents owned by userId."
+    },
+    "/users/{userId}/dailyRoutines/{routineId}": {
+      "schema": { "$ref": "#/entities/DailyRoutineDoc" },
+      "description": "Individual daily morning/night routine item documents owned by userId."
+    },
+    "/users/{userId}/dailyStates/{date}": {
+      "schema": { "$ref": "#/entities/DailyStateDoc" },
+      "description": "Per-date hand grip reps, routine checks, and sleep/weight metrics owned by userId."
+    },
+    "/users/{userId}/workoutLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WorkoutLogDoc" },
+      "description": "Per-session completed workout logs stored individually."
+    },
+    "/users/{userId}/boxingLogs/{logId}": {
+      "schema": { "$ref": "#/entities/BoxingLogDoc" },
+      "description": "Per-session completed boxing logs stored individually."
+    },
+    "/users/{userId}/nutritionLogs/{date}": {
+      "schema": { "$ref": "#/entities/NutritionLogDoc" },
+      "description": "Per-date nutrition summary logs stored individually."
+    },
+    "/users/{userId}/routineLogs/{date}": {
+      "schema": { "$ref": "#/entities/RoutineLogDoc" },
+      "description": "Per-date routine completion logs stored individually."
+    },
+    "/users/{userId}/walkingSessions/{walkId}": {
+      "schema": { "$ref": "#/entities/WalkingSessionDoc" },
+      "description": "Individual walking session logs owned by userId."
+    }
+  }
+}
