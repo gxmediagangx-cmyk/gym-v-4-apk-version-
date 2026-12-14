@@ -86,10 +86,12 @@ export const ActiveWorkoutSession: React.FC<ActiveWorkoutSessionProps> = ({
   const [workoutStartTime, setWorkoutStartTime] = useState<string>(() => {
     if (typeof window !== 'undefined') {
       try {
+        const savedDayId = localStorage.getItem('osama_active_workout_start_day_id');
         const saved = localStorage.getItem('osama_active_workout_start_time');
-        if (saved) return saved;
+        if (saved && savedDayId === day.id) return saved;
         const now = getCurrentTimeHHMM();
         localStorage.setItem('osama_active_workout_start_time', now);
+        localStorage.setItem('osama_active_workout_start_day_id', day.id);
         return now;
       } catch {
         // Ignore storage errors
@@ -101,7 +103,11 @@ export const ActiveWorkoutSession: React.FC<ActiveWorkoutSessionProps> = ({
   const [sessionDurationMinutes, setSessionDurationMinutes] = useState<number>(() => {
     if (typeof window !== 'undefined') {
       try {
-        const start = localStorage.getItem('osama_active_workout_start_time') || getCurrentTimeHHMM();
+        const savedDayId = localStorage.getItem('osama_active_workout_start_day_id');
+        const start =
+          savedDayId === day.id
+            ? localStorage.getItem('osama_active_workout_start_time') || getCurrentTimeHHMM()
+            : getCurrentTimeHHMM();
         const diff = calculateMinutesBetweenTimes(start, getCurrentTimeHHMM());
         return diff > 0 ? diff : 45;
       } catch {
@@ -120,6 +126,7 @@ export const ActiveWorkoutSession: React.FC<ActiveWorkoutSessionProps> = ({
     setWorkoutStartTime(newStart);
     if (typeof window !== 'undefined') {
       localStorage.setItem('osama_active_workout_start_time', newStart);
+      localStorage.setItem('osama_active_workout_start_day_id', day.id);
     }
     const diff = calculateMinutesBetweenTimes(newStart, workoutEndTime);
     if (diff > 0) {
@@ -245,6 +252,7 @@ export const ActiveWorkoutSession: React.FC<ActiveWorkoutSessionProps> = ({
 
     if (typeof window !== 'undefined') {
       localStorage.removeItem('osama_active_workout_start_time');
+      localStorage.removeItem('osama_active_workout_start_day_id');
     }
 
     onSaveSession(log);
@@ -511,7 +519,7 @@ export const ActiveWorkoutSession: React.FC<ActiveWorkoutSessionProps> = ({
       {/* Exercises Cards */}
       {(visibleExercises.length > 0 || disabledExercisesForDay.length > 0) ? (() => {
         const remainingExercises = visibleExercises.filter(
-          (ex) => !ex.sets.every((s) => s.completed)
+          (ex) => ex.sets.length === 0 || !ex.sets.every((s) => s.completed)
         );
         const effectiveFilter =
           exerciseFilter === 'disabled' && disabledExercisesForDay.length === 0

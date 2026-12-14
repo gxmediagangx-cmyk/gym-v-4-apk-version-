@@ -1386,6 +1386,28 @@ class CloudSyncEngine {
         await this.flushPendingQueue(uid);
         const refreshed = await this.pullCloudSnapshot(uid);
         if (refreshed.cloudHasData) {
+          if (refreshed.snapshot.workoutSystems) {
+            const seeded = localDb.ensureLowIntensityOsamaSplit(
+              refreshed.snapshot.workoutSystems,
+              `osama_seeded_low_intensity_osama_cloud_v1_${uid}`
+            );
+            if (seeded.migrated) {
+              refreshed.snapshot.workoutSystems = seeded.systems;
+              const lowSystem = seeded.systems.find(
+                (s) =>
+                  s.id === 'system-low-intensity-osama' ||
+                  s.name.trim().toLowerCase() === 'low intensity osama'
+              );
+              if (lowSystem) {
+                await this.upsertDoc(
+                  uid,
+                  'workoutSystems',
+                  lowSystem.id,
+                  this.toWorkoutSystemPayload(lowSystem)
+                );
+              }
+            }
+          }
           await this.persistSnapshotToLocal(refreshed.snapshot);
         }
         const nowIso = new Date().toISOString();
@@ -1403,6 +1425,28 @@ class CloudSyncEngine {
       }
 
       if (action === 'restore_cloud_to_local' && cloudHasData) {
+        if (cloudSnapshot.workoutSystems) {
+          const seeded = localDb.ensureLowIntensityOsamaSplit(
+            cloudSnapshot.workoutSystems,
+            `osama_seeded_low_intensity_osama_cloud_v1_${uid}`
+          );
+          if (seeded.migrated) {
+            cloudSnapshot.workoutSystems = seeded.systems;
+            const lowSystem = seeded.systems.find(
+              (s) =>
+                s.id === 'system-low-intensity-osama' ||
+                s.name.trim().toLowerCase() === 'low intensity osama'
+            );
+            if (lowSystem) {
+              await this.upsertDoc(
+                uid,
+                'workoutSystems',
+                lowSystem.id,
+                this.toWorkoutSystemPayload(lowSystem)
+              );
+            }
+          }
+        }
         await this.persistSnapshotToLocal(cloudSnapshot);
         const nowIso = new Date().toISOString();
         this.writeLastSyncedAt(uid, nowIso);

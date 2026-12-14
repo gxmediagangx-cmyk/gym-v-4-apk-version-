@@ -228,3 +228,35 @@ export function decideSignInReconciliation(params: {
   // Cloud has existing data (e.g., new device, cleared phone cache, or switching user accounts) -> restore from cloud
   return 'restore_cloud_to_local';
 }
+
+/**
+ * Non-destructive merge: keeps every existing record whose key is missing from `incoming`,
+ * replaces matching records with `incoming`, and appends any brand-new records from `incoming`.
+ */
+export function mergeByKey<T>(
+  existing: T[],
+  incoming: T[],
+  getKey: (item: T) => string
+): T[] {
+  const incomingMap = new Map<string, T>();
+  for (const item of incoming) {
+    incomingMap.set(getKey(item), item);
+  }
+
+  const seenKeys = new Set<string>();
+  const merged: T[] = existing.map((item) => {
+    const key = getKey(item);
+    seenKeys.add(key);
+    return incomingMap.has(key) ? incomingMap.get(key)! : item;
+  });
+
+  for (const item of incoming) {
+    const key = getKey(item);
+    if (!seenKeys.has(key)) {
+      merged.push(item);
+      seenKeys.add(key);
+    }
+  }
+
+  return merged;
+}

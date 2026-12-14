@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   decideSignInReconciliation,
   hasCustomLocalData,
+  mergeByKey,
   stripUndefined,
   toSafeFirestoreDocId,
 } from './firebase-sync-helpers.ts';
@@ -246,5 +247,28 @@ test('decideSignInReconciliation protects local offline work, migrates first-tim
       hasPendingBackupRestore: true,
     }),
     'upload_local_to_cloud'
+  );
+});
+
+test('mergeByKey preserves unmentioned items, updates matching items, and appends new items', () => {
+  const existing = [
+    { id: 'split-1', name: 'Low Intensity Osama' },
+    { id: 'split-2', name: 'High Intensity Old' },
+    { id: 'split-3', name: 'PPL Old' },
+  ];
+  const incoming = [
+    { id: 'split-2', name: 'High Intensity Updated' },
+    { id: 'split-3', name: 'PPL Updated' },
+    { id: 'split-4', name: 'Custom Split' },
+  ];
+
+  assert.deepEqual(
+    mergeByKey(existing, incoming, (item) => item.id),
+    [
+      { id: 'split-1', name: 'Low Intensity Osama' },
+      { id: 'split-2', name: 'High Intensity Updated' },
+      { id: 'split-3', name: 'PPL Updated' },
+      { id: 'split-4', name: 'Custom Split' },
+    ]
   );
 });

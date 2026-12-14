@@ -66,6 +66,8 @@ export const WorkoutSystemView: React.FC<WorkoutSystemViewProps> = ({
           localStorage.setItem('osama_active_workout_day_id', dayId);
         } else {
           localStorage.removeItem('osama_active_workout_day_id');
+          localStorage.removeItem('osama_active_workout_start_time');
+          localStorage.removeItem('osama_active_workout_start_day_id');
         }
         if (variant) {
           localStorage.setItem('osama_active_workout_variant', variant);
@@ -80,15 +82,15 @@ export const WorkoutSystemView: React.FC<WorkoutSystemViewProps> = ({
     ? currentSystem.days.find((d) => d.id === activeDayId) || null
     : null;
 
-  if (activeDayId && currentSystem && !activeDay) {
-    setActiveDayId(null);
-  }
-
   // Notify parent if active session state changes & clear stale day IDs from deleted/switched splits
   React.useEffect(() => {
-    if (!activeDay && currentSystem && typeof window !== 'undefined') {
+    if (typeof window !== 'undefined') {
       try {
-        if (localStorage.getItem('osama_active_workout_day_id')) {
+        if (activeDayId && currentSystem && !activeDay) {
+          localStorage.removeItem('osama_active_workout_day_id');
+          localStorage.removeItem('osama_active_workout_start_time');
+          localStorage.removeItem('osama_active_workout_start_day_id');
+        } else if (!activeDay && currentSystem && localStorage.getItem('osama_active_workout_day_id')) {
           localStorage.removeItem('osama_active_workout_day_id');
         }
       } catch {
@@ -96,7 +98,7 @@ export const WorkoutSystemView: React.FC<WorkoutSystemViewProps> = ({
       }
     }
     onActiveSessionChange?.(Boolean(activeDay));
-  }, [activeDay, currentSystem, onActiveSessionChange]);
+  }, [activeDayId, activeDay, currentSystem, onActiveSessionChange]);
 
   if (!currentSystem) {
     return <div className="p-8 text-center text-zinc-500">No workout systems found.</div>;

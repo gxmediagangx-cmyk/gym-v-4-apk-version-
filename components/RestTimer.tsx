@@ -26,6 +26,10 @@ interface RestTimerProps {
   forceOpenTrigger?: number; // timestamp to force open
 }
 
+function computeEndTimestamp(seconds: number): number {
+  return Date.now() + seconds * 1000;
+}
+
 export const RestTimer: React.FC<RestTimerProps> = ({
   initialSeconds = 90,
   restBetweenSetsSeconds = 90,
@@ -41,6 +45,7 @@ export const RestTimer: React.FC<RestTimerProps> = ({
   const [totalSeconds, setTotalSeconds] = useState(initialSeconds);
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
+  const [endTimestamp, setEndTimestamp] = useState<number | null>(null);
   const [isMinimized, setIsMinimized] = useState(true);
   const [timerLabel, setTimerLabel] = useState<string>('Rest Interval');
   const [hasCompletedRecently, setHasCompletedRecently] = useState(false);
@@ -79,6 +84,7 @@ export const RestTimer: React.FC<RestTimerProps> = ({
       setPrevTriggerId(triggerStart.id);
       setTotalSeconds(triggerStart.seconds);
       setSecondsLeft(triggerStart.seconds);
+      setEndTimestamp(Date.now() + triggerStart.seconds * 1000);
       setTimerLabel(triggerStart.label || (triggerStart.seconds >= 120 ? 'Exercise Rest' : 'Set Rest'));
       setIsRunning(true);
       setIsMinimized(Boolean(startMinimizedRef.current));
@@ -130,39 +136,46 @@ export const RestTimer: React.FC<RestTimerProps> = ({
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
 
-  const secondsLeftRef = React.useRef(secondsLeft);
+  // Countdown timer interval derived from wall-clock target timestamp (stays accurate on phone lock / tab switch)
   useEffect(() => {
-    secondsLeftRef.current = secondsLeft;
-  }, [secondsLeft]);
+    if (!isRunning || endTimestamp === null) return;
 
-  // Countdown timer interval — runs on async timer tick, completely outside React render
-  useEffect(() => {
-    if (!isRunning) return;
-    const interval = setInterval(() => {
-      const current = secondsLeftRef.current;
-      if (current <= 1) {
+    const syncRemaining = () => {
+      const remaining = Math.max(0, Math.ceil((endTimestamp - Date.now()) / 1000));
+      if (remaining <= 0) {
+        setSecondsLeft(0);
+        setEndTimestamp(null);
         setIsRunning(false);
         setHasCompletedRecently(true);
-        setSecondsLeft(0);
-        secondsLeftRef.current = 0;
         if (soundEnabledRef.current) {
           soundManager.playTimerDoneChime();
         }
         onTimerCompleteRef.current?.();
       } else {
-        const next = current - 1;
-        secondsLeftRef.current = next;
-        setSecondsLeft(next);
+        setSecondsLeft((prev) => (prev !== remaining ? remaining : prev));
       }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [isRunning]);
+    };
+
+    const interval = setInterval(syncRemaining, 250);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncRemaining();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isRunning, endTimestamp]);
 
   const selectSetRestDuration = (secs: number) => {
     const valid = Math.max(5, secs);
     setSetsRestVal(valid);
     setTotalSeconds(valid);
     setSecondsLeft(valid);
+    setEndTimestamp(computeEndTimestamp(valid));
     setTimerLabel('Set Rest');
     setIsRunning(true);
     setHasCompletedRecently(false);
@@ -174,6 +187,7 @@ export const RestTimer: React.FC<RestTimerProps> = ({
     setExercisesRestVal(valid);
     setTotalSeconds(valid);
     setSecondsLeft(valid);
+    setEndTimestamp(computeEndTimestamp(valid));
     setTimerLabel('Exercise Rest');
     setIsRunning(true);
     setHasCompletedRecently(false);
@@ -185,24 +199,35 @@ export const RestTimer: React.FC<RestTimerProps> = ({
       const nextSecs = totalSeconds || setsRestVal || 90;
       setTotalSeconds(nextSecs);
       setSecondsLeft(nextSecs);
+      setEndTimestamp(Date.now() + nextSecs * 1000);
       setIsRunning(true);
       setHasCompletedRecently(false);
       soundManager.playClickPop();
+    } else if (!isRunning) {
+      setEndTimestamp(Date.now() + secondsLeft * 1000);
+      setIsRunning(true);
+      soundManager.playClickPop();
     } else {
-      setIsRunning(!isRunning);
+      setEndTimestamp(null);
+      setIsRunning(false);
       soundManager.playClickPop();
     }
   };
 
   const resetTimer = () => {
+    const resetVal = totalSeconds || setsRestVal || 90;
+    setEndTimestamp(null);
     setIsRunning(false);
-    setSecondsLeft(totalSeconds || setsRestVal || 90);
+    setSecondsLeft(resetVal);
     setHasCompletedRecently(false);
     soundManager.playClickPop();
   };
 
   const adjustSeconds = (delta: number) => {
     const next = Math.max(5, (secondsLeft > 0 ? secondsLeft : totalSeconds) + delta);
+    if (isRunning) {
+      setEndTimestamp(Date.now() + next * 1000);
+    }
     setSecondsLeft(next);
     setTotalSeconds(next);
     soundManager.playClickPop();

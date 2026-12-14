@@ -13,6 +13,7 @@ import {
   WalkingSession,
   WorkoutSystem,
 } from './types';
+import { mergeByKey } from './firebase-sync-helpers';
 
 export const DEFAULT_DAILY_ROUTINES: DailyRoutineItem[] = [
   // MORNING ROUTINE
@@ -680,6 +681,252 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
               { id: 'set-p2', setNumber: 2, weight: 28, reps: 10, completed: false },
               { id: 'set-p3', setNumber: 3, weight: 28, reps: 10, completed: false },
             ],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'system-low-intensity-osama',
+    name: 'Low Intensity Osama',
+    description: '3-day low-intensity gym split: Chest & Back · Arms & Shoulders · Legs & Abs',
+    isCurrent: false,
+    createdAt: '2026-12-13',
+    days: [
+      {
+        id: 'day-low-chest-back',
+        title: 'Chest & Back',
+        order: 1,
+        exercises: [
+          {
+            id: 'ex-low-cb-1-flat-bench',
+            name: 'Flat Barbell Bench Press',
+            category: 'chest',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-cb-2-lat-pulldown',
+            name: 'Medium-Grip Lat Pulldown — overhand grip',
+            category: 'back',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-cb-3-incline-db-press',
+            name: 'Incline Dumbbell Press',
+            category: 'chest',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-cb-4-seated-cable-row',
+            name: 'Seated Cable Row — close triangle handle, neutral grip',
+            category: 'back',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-cb-5-butterfly-machine',
+            name: 'Butterfly Machine',
+            category: 'chest',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-cb-6-single-arm-cable-row',
+            name: 'Single-Arm Cable Row — half-kneeling, D-handle, diagonal high-to-low pull',
+            category: 'back',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-cb-7-rope-face-pull',
+            name: 'Rope Face Pull',
+            category: 'shoulders',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-cb-8-smith-shrug',
+            name: 'Smith Machine Shrug',
+            category: 'back',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+        ],
+      },
+      {
+        id: 'day-low-arms-shoulders',
+        title: 'Arms & Shoulders',
+        order: 2,
+        exercises: [
+          {
+            id: 'ex-low-as-1-machine-shoulder-press',
+            name: 'Machine Shoulder Press',
+            category: 'shoulders',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-as-2-db-lateral-raise',
+            name: 'Dumbbell Lateral Raise',
+            category: 'shoulders',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-as-3-behind-body-cable-curl',
+            name: 'Behind-the-Body Single-Arm Cable Curl',
+            category: 'arms',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-as-4-rope-triceps-pushdown',
+            name: 'Rope Triceps Pushdown',
+            category: 'arms',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-as-5-rope-hammer-curl',
+            name: 'Rope Hammer Curl',
+            category: 'arms',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-as-6-overhead-rope-triceps',
+            name: 'Overhead Rope Triceps Extension',
+            category: 'arms',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-as-7-reverse-grip-cable-curl',
+            name: 'Reverse-Grip Cable Curl',
+            category: 'arms',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-as-8-behind-back-wrist-curl',
+            name: 'Behind-the-Back Cable Wrist Curl',
+            category: 'arms',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+        ],
+      },
+      {
+        id: 'day-low-legs-abs',
+        title: 'Legs & Abs',
+        order: 3,
+        exercises: [
+          {
+            id: 'ex-low-la-1-leg-extension',
+            name: 'Leg Extension',
+            category: 'legs',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-la-2-leg-press',
+            name: 'Leg Press',
+            category: 'legs',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-la-3-lying-leg-curl',
+            name: 'Lying Leg Curl',
+            category: 'legs',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-la-4-bulgarian-split-squat',
+            name: 'Bulgarian Split Squat — include only if it can be performed without big-toe pain',
+            category: 'legs',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-la-5-standing-calf-raise',
+            name: 'Standing Calf Raise',
+            category: 'legs',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-la-6-kneeling-rope-crunch',
+            name: 'Kneeling Rope Cable Crunch',
+            category: 'core',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-la-7-hanging-leg-raise',
+            name: 'Hanging Leg Raise',
+            category: 'core',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
+          },
+          {
+            id: 'ex-low-la-8-weighted-plate-side-bend',
+            name: 'Standing Weighted Plate Side Bend',
+            category: 'core',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            sets: [],
           },
         ],
       },
@@ -1558,6 +1805,56 @@ class LocalGymDatabase {
     return { systems: updated, migrated };
   }
 
+  ensureLowIntensityOsamaSplit(
+    systems: WorkoutSystem[],
+    flagKey = 'osama_seeded_low_intensity_osama_v1'
+  ): { systems: WorkoutSystem[]; migrated: boolean } {
+    if (!this.isBrowser) return { systems, migrated: false };
+    const FLAG_KEY = flagKey;
+    try {
+      if (localStorage.getItem(FLAG_KEY) === '1') {
+        return { systems, migrated: false };
+      }
+    } catch {
+      return { systems, migrated: false };
+    }
+
+    const template = DEFAULT_WORKOUT_SYSTEMS.find((s) => s.id === 'system-low-intensity-osama');
+    if (!template) return { systems, migrated: false };
+
+    const cloneTemplate = (): WorkoutSystem => JSON.parse(JSON.stringify(template));
+    const existingIdx = systems.findIndex(
+      (s) =>
+        s.id === 'system-low-intensity-osama' ||
+        s.name.trim().toLowerCase() === 'low intensity osama'
+    );
+
+    let updated: WorkoutSystem[];
+    if (existingIdx >= 0) {
+      // Replace ONLY the earlier draft's exercise lists (days); keep all other splits untouched
+      updated = systems.map((s, idx) =>
+        idx === existingIdx
+          ? {
+              ...s,
+              name: template.name,
+              days: cloneTemplate().days,
+            }
+          : s
+      );
+    } else {
+      // Append alongside existing splits without changing which split is current or touching history
+      updated = [...systems, { ...cloneTemplate(), isCurrent: false }];
+    }
+
+    try {
+      localStorage.setItem(FLAG_KEY, '1');
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    return { systems: updated, migrated: true };
+  }
+
   async loadWorkoutSystems(): Promise<WorkoutSystem[]> {
     if (!this.isBrowser) return DEFAULT_WORKOUT_SYSTEMS;
     try {
@@ -1566,8 +1863,9 @@ class LocalGymDatabase {
       if (idbVal && Array.isArray(idbVal) && idbVal.length > 0) {
         const separated = this.separateCuesAndNotes(idbVal);
         const withVariants = this.ensureExerciseVariantsAndSplit(separated.systems);
-        this.healWorkoutStorage(withVariants.systems);
-        return withVariants.systems;
+        const withLowIntensity = this.ensureLowIntensityOsamaSplit(withVariants.systems);
+        this.healWorkoutStorage(withLowIntensity.systems);
+        return withLowIntensity.systems;
       }
 
       // 2. Primary LocalStorage
@@ -1577,8 +1875,9 @@ class LocalGymDatabase {
         if (Array.isArray(parsed) && parsed.length > 0) {
           const separated = this.separateCuesAndNotes(parsed);
           const withVariants = this.ensureExerciseVariantsAndSplit(separated.systems);
-          this.healWorkoutStorage(withVariants.systems);
-          return withVariants.systems;
+          const withLowIntensity = this.ensureLowIntensityOsamaSplit(withVariants.systems);
+          this.healWorkoutStorage(withLowIntensity.systems);
+          return withLowIntensity.systems;
         }
       }
 
@@ -1587,8 +1886,9 @@ class LocalGymDatabase {
       if (vaultIdb && Array.isArray(vaultIdb) && vaultIdb.length > 0) {
         const separated = this.separateCuesAndNotes(vaultIdb);
         const withVariants = this.ensureExerciseVariantsAndSplit(separated.systems);
-        this.healWorkoutStorage(withVariants.systems);
-        return withVariants.systems;
+        const withLowIntensity = this.ensureLowIntensityOsamaSplit(withVariants.systems);
+        this.healWorkoutStorage(withLowIntensity.systems);
+        return withLowIntensity.systems;
       }
 
       // 4. Vault Backup in LocalStorage (Self-healing safety net)
@@ -1598,12 +1898,18 @@ class LocalGymDatabase {
         if (Array.isArray(parsed) && parsed.length > 0) {
           const separated = this.separateCuesAndNotes(parsed);
           const withVariants = this.ensureExerciseVariantsAndSplit(separated.systems);
-          this.healWorkoutStorage(withVariants.systems);
-          return withVariants.systems;
+          const withLowIntensity = this.ensureLowIntensityOsamaSplit(withVariants.systems);
+          this.healWorkoutStorage(withLowIntensity.systems);
+          return withLowIntensity.systems;
         }
       }
     } catch (e) {
       console.warn('Error reading workout systems', e);
+    }
+    try {
+      localStorage.setItem('osama_seeded_low_intensity_osama_v1', '1');
+    } catch {
+      // Ignore
     }
     return DEFAULT_WORKOUT_SYSTEMS;
   }
@@ -2141,20 +2447,80 @@ class LocalGymDatabase {
   }
 
 
-  // Restore from imported JSON
+  // Restore from imported JSON (non-destructive merge: keeps items missing from backup, updates matching items, appends new items)
   async importFullBackup(jsonText: string): Promise<boolean> {
     try {
       const data = JSON.parse(jsonText);
-      if (data.settings) await this.saveSettings(data.settings);
-      if (data.workoutSystems) await this.saveWorkoutSystems(data.workoutSystems);
-      if (data.mealSystems) await this.saveMealSystems(data.mealSystems);
-      if (data.walkingSessions) await this.saveWalkingSessions(data.walkingSessions);
-      if (data.workoutLogs) await this.saveWorkoutLogs(data.workoutLogs);
-      if (data.boxingWorkouts) await this.saveBoxingWorkouts(data.boxingWorkouts);
-      if (data.boxingLogs) await this.saveBoxingLogs(data.boxingLogs);
-      if (data.nutritionLogs) await this.saveNutritionLogs(data.nutritionLogs);
-      if (data.routineLogs) await this.saveRoutineLogs(data.routineLogs);
-      if (data.dailyRoutines) await this.saveDailyRoutines(data.dailyRoutines);
+      if (data.settings && typeof data.settings === 'object') {
+        const existingSettings = await this.loadSettings();
+        await this.saveSettings({ ...existingSettings, ...data.settings });
+      }
+      if (Array.isArray(data.workoutSystems)) {
+        const existing = await this.loadWorkoutSystems();
+        const incomingHasCurrent = data.workoutSystems.some((s: WorkoutSystem) => s.isCurrent);
+        const incomingIds = new Set(data.workoutSystems.map((s: WorkoutSystem) => s.id));
+        const merged = mergeByKey(existing, data.workoutSystems as WorkoutSystem[], (s) => s.id).map(
+          (s) =>
+            incomingHasCurrent && !incomingIds.has(s.id) && s.isCurrent
+              ? { ...s, isCurrent: false }
+              : s
+        );
+        await this.saveWorkoutSystems(merged);
+      }
+      if (Array.isArray(data.mealSystems)) {
+        const existing = await this.loadMealSystems();
+        const incomingHasCurrent = data.mealSystems.some((m: MealSystem) => m.isCurrent);
+        const incomingIds = new Set(data.mealSystems.map((m: MealSystem) => m.id));
+        const merged = mergeByKey(existing, data.mealSystems as MealSystem[], (m) => m.id).map(
+          (m) =>
+            incomingHasCurrent && !incomingIds.has(m.id) && m.isCurrent
+              ? { ...m, isCurrent: false }
+              : m
+        );
+        await this.saveMealSystems(merged);
+      }
+      if (Array.isArray(data.walkingSessions)) {
+        const existing = await this.loadWalkingSessions();
+        await this.saveWalkingSessions(
+          mergeByKey(existing, data.walkingSessions as WalkingSession[], (w) => w.id)
+        );
+      }
+      if (Array.isArray(data.workoutLogs)) {
+        const existing = await this.loadWorkoutLogs();
+        await this.saveWorkoutLogs(
+          mergeByKey(existing, data.workoutLogs as CompletedSessionLog[], (l) => l.id)
+        );
+      }
+      if (Array.isArray(data.boxingWorkouts)) {
+        const existing = await this.loadBoxingWorkouts();
+        await this.saveBoxingWorkouts(
+          mergeByKey(existing, data.boxingWorkouts as BoxingWorkout[], (w) => w.id)
+        );
+      }
+      if (Array.isArray(data.boxingLogs)) {
+        const existing = await this.loadBoxingLogs();
+        await this.saveBoxingLogs(
+          mergeByKey(existing, data.boxingLogs as CompletedBoxingLog[], (l) => l.id)
+        );
+      }
+      if (Array.isArray(data.nutritionLogs)) {
+        const existing = await this.loadNutritionLogs();
+        await this.saveNutritionLogs(
+          mergeByKey(existing, data.nutritionLogs as CompletedNutritionLog[], (l) => l.date || l.id)
+        );
+      }
+      if (Array.isArray(data.routineLogs)) {
+        const existing = await this.loadRoutineLogs();
+        await this.saveRoutineLogs(
+          mergeByKey(existing, data.routineLogs as CompletedRoutineLog[], (l) => l.date || l.id)
+        );
+      }
+      if (Array.isArray(data.dailyRoutines)) {
+        const existing = await this.loadDailyRoutines();
+        await this.saveDailyRoutines(
+          mergeByKey(existing, data.dailyRoutines as DailyRoutineItem[], (r) => r.id)
+        );
+      }
       if (this.isBrowser) {
         try {
           localStorage.setItem('osama_local_modified', '1');

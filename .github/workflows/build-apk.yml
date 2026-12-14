@@ -62,12 +62,82 @@ jobs:
           NEXT_PUBLIC_FIREBASE_DATABASE_ID: ${{ vars.NEXT_PUBLIC_FIREBASE_DATABASE_ID }}
         run: npm run build
 
+      - name: Verify web images exist in out/
+        run: |
+          ls -lh out/*.jpg out/*.png out/*.ico
+
       - name: Initialize & sync Capacitor Android project
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
+          echo "Checking bundled Android WebView images:"
+          ls -lh android/app/src/main/assets/public/*.jpg android/app/src/main/assets/public/*.png
+
+      - name: Generate Android Launcher Icons from public/pwa-512x512.png
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          from PIL import Image, ImageDraw
+
+          src_path = "public/pwa-512x512.png"
+          res_dir = "android/app/src/main/res"
+          img = Image.open(src_path).convert("RGBA")
+
+          # Square & round launcher icons per density
+          launcher_sizes = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+
+          for folder, (legacy_sz, fg_sz) in launcher_sizes.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+
+              # Legacy square icon
+              sq = img.resize((legacy_sz, legacy_sz), Image.Resampling.LANCZOS)
+              sq.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
+
+              # Round icon (masked circle)
+              mask = Image.new("L", (legacy_sz, legacy_sz), 0)
+              draw = ImageDraw.Draw(mask)
+              draw.ellipse((0, 0, legacy_sz - 1, legacy_sz - 1), fill=255)
+              rnd = Image.new("RGBA", (legacy_sz, legacy_sz), (0, 0, 0, 0))
+              rnd.paste(sq, (0, 0), mask)
+              rnd.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
+
+              # Adaptive icon foreground (scaled slightly inside safe zone with obsidian padding)
+              fg = Image.new("RGBA", (fg_sz, fg_sz), (11, 11, 14, 255))
+              inner = int(fg_sz * 0.72)
+              offset = (fg_sz - inner) // 2
+              fg_art = img.resize((inner, inner), Image.Resampling.LANCZOS)
+              fg.paste(fg_art, (offset, offset), fg_art)
+              fg.save(os.path.join(out_dir, "ic_launcher_foreground.png"), "PNG")
+
+          # Set adaptive icon background color to app obsidian #0b0b0e
+          values_dir = os.path.join(res_dir, "values")
+          os.makedirs(values_dir, exist_ok=True)
+          bg_xml = os.path.join(values_dir, "ic_launcher_background.xml")
+          with open(bg_xml, "w", encoding="utf-8") as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0b0b0e</color>\n</resources>\n')
+
+          # Remove default vector foreground if Capacitor generated one so PNG foreground is always used
+          drawable_dir = os.path.join(res_dir, "drawable-v24")
+          vec_fg = os.path.join(drawable_dir, "ic_launcher_foreground.xml")
+          if os.path.exists(vec_fg):
+              os.remove(vec_fg)
+          drawable_base = os.path.join(res_dir, "drawable")
+          vec_fg_base = os.path.join(drawable_base, "ic_launcher_foreground.xml")
+          if os.path.exists(vec_fg_base):
+              os.remove(vec_fg_base)
+
+          print("Generated Android launcher icons successfully.")
+          PY
 
       - name: Build Android Debug APK
         run: |
