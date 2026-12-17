@@ -261,6 +261,9 @@ export interface BoxingDrill {
   intensity: 'technical' | 'fast' | 'power' | 'conditioning';
   comboOrCues?: string; // e.g. "1-2-Slip-2-3-2 | Focus on head movement after last punch"
   warning?: string; // e.g. "Keep chin tucked, don't flare elbows on hooks, keep hands up after combo"
+  warningCreatedAt?: string;
+  warningCreatedWorkoutId?: string;
+  warningSessionLogId?: string;
   partnerAlternativeName?: string; // Quick swap if partner joins/leaves
   partnerAlternativeCues?: string;
   notes?: string;

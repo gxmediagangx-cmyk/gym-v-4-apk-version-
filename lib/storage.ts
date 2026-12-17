@@ -14,6 +14,15 @@ import {
   WorkoutSystem,
 } from './types';
 import { mergeByKey } from './firebase-sync-helpers';
+import {
+  createSpeedBoxingWorkoutTemplate,
+  reconcileBoxingLogsCleanup,
+  reconcileBoxingWorkoutsCatalog,
+} from './boxing-helpers';
+import {
+  migrateGymExerciseCuesFromNotes,
+  migrateRoutineCuesFromNotes,
+} from './notes-warnings-helpers';
 
 export const DEFAULT_DAILY_ROUTINES: DailyRoutineItem[] = [
   // MORNING ROUTINE
@@ -23,7 +32,7 @@ export const DEFAULT_DAILY_ROUTINES: DailyRoutineItem[] = [
     title: 'Full Body Dynamic Stretching',
     category: 'stretching',
     durationMinutes: 10,
-    notes: 'Hamstrings, hip flexors, thoracic spine rotations, shoulder dislocates & mobility',
+    cues: '• Hamstrings & hip flexors\n• Thoracic rotations & shoulder dislocates',
     completed: false,
     order: 1,
   },
@@ -34,7 +43,7 @@ export const DEFAULT_DAILY_ROUTINES: DailyRoutineItem[] = [
     category: 'abs',
     targetSets: 3,
     targetReps: 15,
-    notes: 'Planks (60s), Hanging Leg Raises (15 reps), and Bicycle Crunches (20 reps)',
+    cues: '• Plank: 60s hold\n• Hanging Leg Raises: 15 reps\n• Bicycle Crunches: 20 reps',
     completed: false,
     order: 2,
   },
@@ -45,7 +54,7 @@ export const DEFAULT_DAILY_ROUTINES: DailyRoutineItem[] = [
     category: 'rope',
     durationMinutes: 10,
     targetReps: 1000,
-    notes: '500 to 1,000 rope skips for cardio activation, calf elasticity & rhythm',
+    cues: '• 500–1,000 skips · Light balls of feet\n• Focus on calf elasticity & steady rhythm',
     completed: false,
     order: 3,
   },
@@ -56,7 +65,7 @@ export const DEFAULT_DAILY_ROUTINES: DailyRoutineItem[] = [
     title: 'Decompression & Relaxing Stretching',
     category: 'stretching',
     durationMinutes: 8,
-    notes: 'Cat-Cow, Child’s Pose, Pigeon pose, and seated hamstring stretch',
+    cues: "• Cat-Cow & Child's Pose\n• Pigeon pose & seated hamstring stretch",
     completed: false,
     order: 1,
   },
@@ -66,7 +75,7 @@ export const DEFAULT_DAILY_ROUTINES: DailyRoutineItem[] = [
     title: 'Deep Squat Hold & Hip Mobility',
     category: 'mobility',
     durationMinutes: 3,
-    notes: 'Deep barefoot primal squat hold with chest tall to open hips, ankles & lower back',
+    cues: '• Barefoot deep squat hold · Chest tall\n• Open hips, ankles & decompress lower back',
     completed: false,
     order: 2,
   },
@@ -76,7 +85,7 @@ export const DEFAULT_DAILY_ROUTINES: DailyRoutineItem[] = [
     title: 'Night Breathing & Light Core Decompression',
     category: 'abs',
     durationMinutes: 5,
-    notes: 'Slow diaphragmatic belly breathing with light stomach vacuum holds before sleep',
+    cues: '• Slow nasal belly breathing\n• Light stomach vacuum holds before sleep',
     completed: false,
     order: 3,
   },
@@ -1004,7 +1013,8 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
   {
     id: 'boxing-solo-bag-footwork',
     name: 'Boxing — Power, Speed, Fitness, and Abs',
-    description: 'Friday Boxing: Jump Rope warm-up, Heavy-Bag Footwork, Cable Power Turns, Heavy-Bag Speed Bursts, Technique Combinations, Power Rounds, Fight-Pace Rounds, Battle-Rope Finisher, and Abs Circuit.',
+    description:
+      'Default Boxing: Jump Rope, Bag Footwork Warm-Up, Medicine Ball Wall Throws, Weighted Shadow Boxing, Heavy-Bag Speed Bursts, Technique Combinations, Power Rounds, Fight-Pace Rounds, Battle-Rope Finisher, and Abs Circuit.',
     mode: 'solo',
     defaultRoundSeconds: 120,
     defaultRestSeconds: 60,
@@ -1014,11 +1024,15 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         name: 'Jump Rope',
         category: 'warmup',
         mode: 'solo',
+        trackingMode: 'time',
         roundDurationSeconds: 60,
         restSeconds: 30,
         intensity: 'fast',
-        comboOrCues: 'Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
-        notes: 'Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
+        comboOrCues:
+          'Stay light on the balls of your feet jump low, relax your shoulders keep elbows close',
+        partnerAlternativeName: 'Partner Jump Rope Pacing',
+        partnerAlternativeCues:
+          '3 rounds × 1m (30s rest): R1 Basic bounces, R2 Boxer step, R3 Stepping jump.',
         rounds: [
           {
             id: 'br-fri-1-1',
@@ -1026,7 +1040,8 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 30,
             completed: false,
-            focusCombo: 'Round 1: Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
+            focusCombo:
+              'Round 1: Basic bounces. Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
           },
           {
             id: 'br-fri-1-2',
@@ -1034,7 +1049,8 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 30,
             completed: false,
-            focusCombo: 'Round 2: Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
+            focusCombo:
+              'Round 2: Boxer step. Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
           },
           {
             id: 'br-fri-1-3',
@@ -1042,82 +1058,138 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 30,
             completed: false,
-            focusCombo: 'Round 3: Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
+            focusCombo:
+              'Round 3: Stepping jump. Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
           },
         ],
       },
       {
         id: 'bdrill-fri-2',
-        name: 'Heavy-Bag Footwork Warm-Up',
+        name: 'Bag Footwork Warm-Up',
         category: 'bagwork',
         mode: 'solo',
+        trackingMode: 'time',
         roundDurationSeconds: 120,
-        restSeconds: 30,
+        restSeconds: 45,
         intensity: 'technical',
-        comboOrCues: 'Round 1: Light jab and footwork | Round 2: Jab-cross while stepping in, then L-step out',
-        notes: 'First round is light jab and footwork. Second round is jab-cross while stepping in, then L-step out. Keep hands at cheeks and chin down.',
+        comboOrCues:
+          'Use both combinations through both rounds:\nJab → cross → pivot out\nSecond combination:\nJab → cross → lead hook → pivot out',
+        partnerAlternativeName: 'Partner Glove Footwork & Pivot Drill',
+        partnerAlternativeCues:
+          'R1 & R2: Jab → cross → pivot out and Jab → cross → lead hook → pivot out cleanly on partner gloves.',
         rounds: [
           {
             id: 'br-fri-2-1',
             roundNumber: 1,
             durationSeconds: 120,
-            restSeconds: 30,
+            restSeconds: 45,
             completed: false,
-            focusCombo: 'Round 1: Light jab and footwork. Keep hands at cheeks and chin down.',
+            focusCombo:
+              'Round 1: Use both combinations. Pivot left ~45° on ball of lead foot after the last punch; let rear foot follow without crossing feet.',
           },
           {
             id: 'br-fri-2-2',
             roundNumber: 2,
             durationSeconds: 120,
-            restSeconds: 30,
+            restSeconds: 45,
             completed: false,
-            focusCombo: 'Round 2: Jab-cross while stepping in, then L-step out. Keep hands at cheeks and chin down.',
+            focusCombo:
+              'Round 2: Repeat both pivot-out combinations with relaxed hands back to guard.',
           },
         ],
       },
       {
         id: 'bdrill-fri-3',
-        name: 'Cable Power Turns',
-        category: 'conditioning',
+        name: 'Medicine ball wall throws',
+        category: 'shadowboxing',
         mode: 'solo',
-        roundDurationSeconds: 30,
-        restSeconds: 90,
+        trackingMode: 'time',
+        roundDurationSeconds: 60,
+        restSeconds: 45,
         intensity: 'power',
-        comboOrCues: 'Target: 5 controlled fast pulls each round | Turn hips and back foot first, then pull across like a hook',
-        warning: 'Avoid twisting from the lower back — rotate hips and back foot first, pull across like a hook.',
-        notes: 'Cable at chest height. Turn hips and back foot first, then pull across the body like a hook. Return slowly. Do not twist from the lower back.',
+        comboOrCues:
+          'Target: Do two rounds in each direction — left, right, left, right (4 rounds total).',
+        partnerAlternativeName: 'Partner Medicine Ball Chest-Height Passes',
+        partnerAlternativeCues:
+          'Stand sideways in boxing stance; rotate through feet, hips, and torso to fire rotational passes to partner (4 × 1m).',
         rounds: [
           {
             id: 'br-fri-3-1',
             roundNumber: 1,
-            durationSeconds: 30,
-            restSeconds: 90,
+            durationSeconds: 60,
+            restSeconds: 45,
             completed: false,
-            focusCombo: 'Round 1 (Target: 5 controlled fast pulls): Cable at chest height. Turn hips and back foot first, pull across body like a hook. Return slowly.',
+            focusCombo:
+              'Stand sideways to the wall in boxing stance. Hold the ball near your rear hip. Turn through your feet, hips, and torso. Throw at chest height, catch, reset, repeat.\nCUE: Turn → throw → catch → reset. Keep your lower back steady.',
           },
           {
             id: 'br-fri-3-2',
             roundNumber: 2,
-            durationSeconds: 30,
-            restSeconds: 90,
+            durationSeconds: 60,
+            restSeconds: 45,
             completed: false,
-            focusCombo: 'Round 2 (Target: 5 controlled fast pulls): Cable at chest height. Turn hips and back foot first, pull across body like a hook. Return slowly.',
           },
           {
             id: 'br-fri-3-3',
             roundNumber: 3,
-            durationSeconds: 30,
-            restSeconds: 90,
+            durationSeconds: 60,
+            restSeconds: 45,
             completed: false,
-            focusCombo: 'Round 3 (Target: 5 controlled fast pulls): Cable at chest height. Turn hips and back foot first, pull across body like a hook. Return slowly.',
           },
           {
             id: 'br-fri-3-4',
             roundNumber: 4,
-            durationSeconds: 30,
-            restSeconds: 90,
+            durationSeconds: 60,
+            restSeconds: 45,
             completed: false,
-            focusCombo: 'Round 4 (Target: 5 controlled fast pulls): Cable at chest height. Turn hips and back foot first, pull across body like a hook. Return slowly.',
+          },
+        ],
+      },
+      {
+        id: 'bdrill-1793385155797-2eku',
+        name: 'Weighted shadow boxing',
+        category: 'bagwork',
+        mode: 'solo',
+        trackingMode: 'weight_time',
+        defaultWeight: 1,
+        roundDurationSeconds: 45,
+        restSeconds: 60,
+        intensity: 'fast',
+        comboOrCues:
+          "Punch smoothly at about 70% speed; hands return to guard, don't lock elbows.",
+        partnerAlternativeName: 'Partner Light Dumbbell / Mirror Shadowboxing',
+        partnerAlternativeCues:
+          'Mirror partner footwork with 1kg light weights at 70% crisp speed; keep hands returning to guard.',
+        rounds: [
+          {
+            id: 'br-1793385155797-0',
+            roundNumber: 1,
+            durationSeconds: 45,
+            restSeconds: 60,
+            completed: false,
+            weight: 1,
+            targetWeight: 1,
+            focusCombo: 'Jab → cross',
+          },
+          {
+            id: 'br-1793385155797-1',
+            roundNumber: 2,
+            durationSeconds: 45,
+            restSeconds: 60,
+            completed: false,
+            weight: 1,
+            targetWeight: 1,
+            focusCombo: 'Lead hook → rear hook',
+          },
+          {
+            id: 'br-1793385155797-2',
+            roundNumber: 3,
+            durationSeconds: 45,
+            restSeconds: 60,
+            completed: false,
+            weight: 1,
+            targetWeight: 1,
+            focusCombo: 'Lead uppercut → rear uppercut',
           },
         ],
       },
@@ -1126,11 +1198,15 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         name: 'Heavy-Bag Speed Bursts',
         category: 'bagwork',
         mode: 'solo',
+        trackingMode: 'time',
         roundDurationSeconds: 60,
         restSeconds: 60,
         intensity: 'fast',
-        comboOrCues: 'Target: 4 bursts each round (~8s fast and light, then move and reset)',
-        notes: 'Each burst is about 8 seconds fast and light, then move and reset. Do not push the bag or lock elbows.',
+        comboOrCues:
+          'HOW TO DO EACH ROUND:\n- 8 seconds: repeat the round’s combination fast and clean.\n- 7 seconds: stop punching, breathe, lightly reset.\n- Repeat 4 times.\nCUE: Fast and clean. Do not push the bag or lock your elbows.',
+        partnerAlternativeName: 'Partner Mitts: Speed Burst Intervals',
+        partnerAlternativeCues:
+          '4 × (8s fast clean combo on mitts + 7s reset): R1 1-1-2-1 | R2 1-2-1(body)-2(head) | R3 1-2(body)-3(head).',
         rounds: [
           {
             id: 'br-fri-4-1',
@@ -1138,7 +1214,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 1 (Target: 4 bursts): ~8 seconds fast and light, then move and reset. Do not push the bag or lock elbows.',
+            focusCombo: 'Round 1: Double jab → cross → jab.',
           },
           {
             id: 'br-fri-4-2',
@@ -1146,7 +1222,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 2 (Target: 4 bursts): ~8 seconds fast and light, then move and reset. Do not push the bag or lock elbows.',
+            focusCombo: 'Round 2: Jab → cross → jab to body → cross to head.',
           },
           {
             id: 'br-fri-4-3',
@@ -1154,7 +1230,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 3 (Target: 4 bursts): ~8 seconds fast and light, then move and reset. Do not push the bag or lock elbows.',
+            focusCombo: 'Round 3: Jab → cross to body → lead hook to head.',
           },
         ],
       },
@@ -1163,11 +1239,15 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         name: 'Heavy-Bag Technique Combinations',
         category: 'bagwork',
         mode: 'solo',
+        trackingMode: 'time',
         roundDurationSeconds: 120,
         restSeconds: 60,
         intensity: 'technical',
-        comboOrCues: 'R1: Jab → cross → L-step exit | R2: Jab → cross → lead hook → L-step exit | R3: Body jab → cross to head → L-step exit',
-        notes: 'Medium power. Hit, exit, reset. The hand that is not punching stays at the chin.',
+        comboOrCues:
+          'Use medium power.\nSLIP CUE:\n- Their jab = slip right.\n- Their cross = slip left.\n- Slip small, hands up, then counter immediately.\nSHOVEL-HOOK CUE:\n- Stay close, rear elbow tucked, throw diagonally upward at ~45°, do not drop hand before punching.',
+        partnerAlternativeName: 'Partner Pads / Glove Slip-Counter Combos',
+        partnerAlternativeCues:
+          'Partner feeds light jabs/crosses so slips & rolls are reacted live (4 rounds × 2m).',
         rounds: [
           {
             id: 'br-fri-5-1',
@@ -1175,7 +1255,8 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 1: Jab → cross → L-step exit. Medium power. Hit, exit, reset. Non-punching hand stays at chin.',
+            focusCombo:
+              'Round 1: Jab → slip left to avoid cross → lead hook → cross',
           },
           {
             id: 'br-fri-5-2',
@@ -1183,7 +1264,8 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 2: Jab → cross → lead hook → L-step exit. Medium power. Hit, exit, reset. Non-punching hand stays at chin.',
+            focusCombo:
+              'Round 2: Jab → cross → slip right to avoid their jab → cross → lead hook',
           },
           {
             id: 'br-fri-5-3',
@@ -1191,7 +1273,17 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 3: Body jab → cross to head → L-step exit. Medium power. Hit, exit, reset. Non-punching hand stays at chin.',
+            focusCombo:
+              'Round 3: Jab → cross → roll right to avoid their jab → rear hook',
+          },
+          {
+            id: 'br-1793385685534-ow88',
+            roundNumber: 4,
+            durationSeconds: 120,
+            restSeconds: 60,
+            completed: false,
+            focusCombo:
+              'Round 4: Jab → cross → jab → rear shovel hook to head → jab',
           },
         ],
       },
@@ -1200,11 +1292,15 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         name: 'Heavy-Bag Power Rounds',
         category: 'bagwork',
         mode: 'solo',
+        trackingMode: 'time',
         roundDurationSeconds: 120,
         restSeconds: 90,
         intensity: 'power',
-        comboOrCues: 'R1: Cross → lead hook → cross → L-step exit | R2: Jab → cross → lead hook → L-step exit',
-        notes: 'Hard but controlled punches. Power comes from legs, hips, and foot rotation—not arm swinging.',
+        comboOrCues:
+          'CUE: Throw hard → hands back to guard → take one breath → repeat.',
+        partnerAlternativeName: 'Partner Heavy Pad Power Rounds',
+        partnerAlternativeCues:
+          'Throw hard controlled power combinations onto heavy Thai pads; breathe and reset guard between reps.',
         rounds: [
           {
             id: 'br-fri-6-1',
@@ -1212,7 +1308,8 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 90,
             completed: false,
-            focusCombo: 'Round 1: Cross → lead hook → cross → L-step exit. Hard but controlled punches. Power from legs, hips, and foot rotation.',
+            focusCombo:
+              'Round 1: Rear cross → lead hook to body → lead hook to head → rear cross.',
           },
           {
             id: 'br-fri-6-2',
@@ -1220,7 +1317,17 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 90,
             completed: false,
-            focusCombo: 'Round 2: Jab → cross → lead hook → L-step exit. Hard but controlled punches. Power from legs, hips, and foot rotation.',
+            focusCombo:
+              'Round 2: Jab → rear shovel hook to body → lead hook to head.',
+          },
+          {
+            id: 'br-1793386000191-3biz',
+            roundNumber: 3,
+            durationSeconds: 120,
+            restSeconds: 90,
+            completed: false,
+            focusCombo:
+              'Round 3: Jab → cross → lead liver hook → rear cross to head.',
           },
         ],
       },
@@ -1229,11 +1336,15 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         name: 'Heavy-Bag Fight-Pace Rounds',
         category: 'bagwork',
         mode: 'solo',
+        trackingMode: 'time',
         roundDurationSeconds: 120,
         restSeconds: 60,
         intensity: 'fast',
-        comboOrCues: 'Target: 4 controlled 10-second bursts each round | Move with hands up, fast clean combinations',
-        notes: 'Move around the bag with hands up. Use fast clean combinations in bursts, then reset and move. Speed and balance matter more than wild power.',
+        comboOrCues:
+          'CUE: The 10 seconds are fast volume, not maximum power. Keep hands up. Make the last burst your fastest clean burst.',
+        partnerAlternativeName: 'Partner Technical Pace & Pressure Rounds',
+        partnerAlternativeCues:
+          '20s controlled footwork & light jabs, 10s clean high-volume combos on mitts/gloves (repeat 4× per round).',
         rounds: [
           {
             id: 'br-fri-7-1',
@@ -1241,7 +1352,8 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 1 (Target: 4 controlled 10s bursts): Move around bag with hands up. Fast clean combinations in bursts, then reset and move.',
+            focusCombo:
+              'Round 1: 20s light jab and move → 10s double jab → cross. Repeat 4 times.',
           },
           {
             id: 'br-fri-7-2',
@@ -1249,7 +1361,8 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 2 (Target: 4 controlled 10s bursts): Fast clean combinations, speed and balance over wild power. Reset and move.',
+            focusCombo:
+              'Round 2: 20s light jab and move → 10s jab → cross → jab → cross. Repeat 4 times.',
           },
         ],
       },
@@ -1258,27 +1371,28 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         name: 'Battle-Rope Finisher',
         category: 'conditioning',
         mode: 'solo',
-        roundDurationSeconds: 30,
+        trackingMode: 'time',
+        roundDurationSeconds: 60,
         restSeconds: 60,
         intensity: 'conditioning',
-        comboOrCues: 'Round 1: Alternating waves | Round 2: Double slams (30s work / 60s rest)',
-        notes: 'Knees soft, back flat, chest up. Waves and slams come from legs and hips as well as arms.',
+        comboOrCues:
+          'WAVES CUE: Alternate your arms up and down, fast and steady.\nSLAMS CUE: Ropes up → slam down → knees soft → repeat. Do not lean back or use your lower back.',
         rounds: [
           {
             id: 'br-fri-8-1',
             roundNumber: 1,
-            durationSeconds: 30,
+            durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 1: Alternating waves. Knees soft, back flat, chest up. Waves come from legs and hips as well as arms.',
+            focusCombo: 'Round 1: Alternating waves',
           },
           {
             id: 'br-fri-8-2',
             roundNumber: 2,
-            durationSeconds: 30,
+            durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 2: Double slams. Knees soft, back flat, chest up. Slams come from legs and hips as well as arms.',
+            focusCombo: 'Round 2: Double slams.',
           },
         ],
       },
@@ -1288,42 +1402,59 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         category: 'conditioning',
         mode: 'solo',
         trackingMode: 'reps',
-        defaultReps: 15,
+        defaultReps: 18,
         roundDurationSeconds: 60,
         restSeconds: 60,
         intensity: 'conditioning',
-        comboOrCues: '3 Sets · 15 Reps · Rest 60s between sets',
-        notes: 'Feet secured. Curl ribs toward pelvis and lower slowly. Weight may be used when controlled.',
         rounds: [
           {
             id: 'br-fri-9-1',
             roundNumber: 1,
-            reps: 15,
-            targetReps: 15,
+            reps: 18,
+            targetReps: 18,
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Set 1 (Target: 15 Reps): Feet secured. Curl ribs toward pelvis and lower slowly. Strict repetitions.',
           },
           {
             id: 'br-fri-9-2',
             roundNumber: 2,
-            reps: 15,
-            targetReps: 15,
+            reps: 18,
+            targetReps: 18,
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Set 2 (Target: 15 Reps): Feet secured. Curl ribs toward pelvis, lower slowly. Weight optional when controlled.',
+          },
+        ],
+      },
+      {
+        id: 'bdrill-fri-11',
+        name: 'Hanging leg raise',
+        category: 'conditioning',
+        mode: 'solo',
+        trackingMode: 'reps',
+        defaultReps: 20,
+        roundDurationSeconds: 60,
+        restSeconds: 60,
+        intensity: 'conditioning',
+        rounds: [
+          {
+            id: 'br-fri-11-1',
+            roundNumber: 1,
+            reps: 20,
+            targetReps: 20,
+            durationSeconds: 60,
+            restSeconds: 60,
+            completed: false,
           },
           {
-            id: 'br-fri-9-3',
-            roundNumber: 3,
-            reps: 15,
-            targetReps: 15,
+            id: 'br-fri-11-2',
+            roundNumber: 2,
+            reps: 20,
+            targetReps: 20,
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Set 3 (Target: 15 Reps): Full range curl, slow eccentric return. Strict repetitions, no momentum.',
           },
         ],
       },
@@ -1334,262 +1465,77 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         mode: 'solo',
         trackingMode: 'weight_reps',
         defaultWeight: 10,
-        defaultReps: 20,
+        defaultReps: 18,
         roundDurationSeconds: 60,
-        restSeconds: 60,
+        restSeconds: 120,
         intensity: 'conditioning',
-        comboOrCues: '3 Sets · 10kg × 20 Reps · Rest 60s between sets',
-        warning: 'Keep feet secured; rotate torso under control through the chest, not just arms or lower back.',
-        notes: 'Feet secured. Rotate chest and torso under control, not just the arms. Weight may be used when controlled.',
         rounds: [
           {
             id: 'br-fri-10-1',
             roundNumber: 1,
-            weight: 10,
-            reps: 20,
+            weight: 5,
+            reps: 18,
             targetWeight: 10,
-            targetReps: 20,
+            targetReps: 18,
             durationSeconds: 60,
-            restSeconds: 60,
+            restSeconds: 120,
             completed: false,
-            focusCombo: 'Set 1 (Target: 10kg × 20 Reps): Feet secured. Rotate chest and torso under control, not just the arms.',
           },
           {
             id: 'br-fri-10-2',
             roundNumber: 2,
-            weight: 10,
-            reps: 20,
+            weight: 5,
+            reps: 18,
             targetWeight: 10,
-            targetReps: 20,
+            targetReps: 18,
             durationSeconds: 60,
-            restSeconds: 60,
+            restSeconds: 120,
             completed: false,
-            focusCombo: 'Set 2 (Target: 10kg × 20 Reps): Controlled torso rotation with 10kg plate across midline.',
-          },
-          {
-            id: 'br-fri-10-3',
-            roundNumber: 3,
-            weight: 10,
-            reps: 20,
-            targetWeight: 10,
-            targetReps: 20,
-            durationSeconds: 60,
-            restSeconds: 60,
-            completed: false,
-            focusCombo: 'Set 3 (Target: 10kg × 20 Reps): Deep oblique contraction, controlled rotation left and right.',
-          },
-        ],
-      },
-      {
-        id: 'bdrill-fri-11',
-        name: 'Flat-Bench Double Crunch',
-        category: 'conditioning',
-        mode: 'solo',
-        trackingMode: 'reps',
-        defaultReps: 15,
-        roundDurationSeconds: 60,
-        restSeconds: 60,
-        intensity: 'conditioning',
-        comboOrCues: '3 Sets · 15 Reps · Rest 60s between sets',
-        notes: 'Bring knees toward chest while curling the upper body upward. Lower both parts slowly. This must stay flat, not decline.',
-        rounds: [
-          {
-            id: 'br-fri-11-1',
-            roundNumber: 1,
-            reps: 15,
-            targetReps: 15,
-            durationSeconds: 60,
-            restSeconds: 60,
-            completed: false,
-            focusCombo: 'Set 1 (Target: 15 Reps): Bring knees toward chest while curling upper body upward. Flat bench only. Lower both parts slowly.',
-          },
-          {
-            id: 'br-fri-11-2',
-            roundNumber: 2,
-            reps: 15,
-            targetReps: 15,
-            durationSeconds: 60,
-            restSeconds: 60,
-            completed: false,
-            focusCombo: 'Set 2 (Target: 15 Reps): Keep bench flat. Squeeze abs at the peak, then lower knees and shoulders under control.',
-          },
-          {
-            id: 'br-fri-11-3',
-            roundNumber: 3,
-            reps: 15,
-            targetReps: 15,
-            durationSeconds: 60,
-            restSeconds: 60,
-            completed: false,
-            focusCombo: 'Set 3 (Target: 15 Reps): Strict repetitions, no momentum, complete abdominal focus.',
           },
         ],
       },
       {
         id: 'bdrill-fri-12',
-        name: 'Floor Reverse Crunch / Knee Tuck',
+        name: 'Standing weighted blade side bend',
         category: 'conditioning',
         mode: 'solo',
-        trackingMode: 'reps',
-        defaultReps: 15,
+        trackingMode: 'weight_reps',
+        defaultReps: 12,
+        defaultWeight: 10,
         roundDurationSeconds: 60,
         restSeconds: 60,
         intensity: 'conditioning',
-        comboOrCues: '3 Sets · 15 Reps · Rest 60s between sets',
-        notes: 'Bring knees toward chest, then gently curl the pelvis upward. Repetitions only; no hold and no swinging.',
         rounds: [
           {
             id: 'br-fri-12-1',
             roundNumber: 1,
-            reps: 15,
-            targetReps: 15,
+            reps: 12,
+            targetReps: 12,
+            weight: 20,
+            targetWeight: 20,
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Set 1 (Target: 15 Reps): Bring knees toward chest, gently curl pelvis upward. Repetitions only, no hold and no swinging.',
           },
           {
             id: 'br-fri-12-2',
             roundNumber: 2,
-            reps: 15,
-            targetReps: 15,
+            reps: 12,
+            targetReps: 12,
+            weight: 20,
+            targetWeight: 10,
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Set 2 (Target: 15 Reps): Gentle pelvic curl from lower abs. Smooth eccentric lower without touching heels down.',
-          },
-          {
-            id: 'br-fri-12-3',
-            roundNumber: 3,
-            reps: 15,
-            targetReps: 15,
-            durationSeconds: 60,
-            restSeconds: 60,
-            completed: false,
-            focusCombo: 'Set 3 (Target: 15 Reps): Strict repetitions only, controlled burn, no swinging.',
           },
         ],
       },
     ],
   },
-  {
-    id: 'boxing-partner-pads-drills',
-    name: 'Partner Pads, Counter Drills & Technical Spar',
-    description: 'Complete 2-person boxing session when training with a partner: mirror footwork, pad work combos, Dutch glove-to-glove drills, and controlled sparring.',
-    mode: 'partner',
-    defaultRoundSeconds: 180,
-    defaultRestSeconds: 60,
-    drills: [
-      {
-        id: 'bdrill-p1',
-        name: 'Partner Distance Control & Mirror Footwork',
-        category: 'footwork',
-        mode: 'partner',
-        roundDurationSeconds: 180,
-        restSeconds: 60,
-        intensity: 'technical',
-        comboOrCues: 'Partner leads steps forward/back/lateral → Maintain exact 1-step fighting range without crossing feet.',
-        partnerAlternativeName: 'Solo Cone / Line Agility Footwork',
-        partnerAlternativeCues: 'In-and-out pendulum step + L-step pivots & angle cuts around center line.',
-        rounds: [
-          { id: 'br-p1-1', roundNumber: 1, durationSeconds: 180, restSeconds: 60, completed: false },
-          { id: 'br-p1-2', roundNumber: 2, durationSeconds: 180, restSeconds: 60, completed: false },
-        ],
-      },
-      {
-        id: 'bdrill-p2',
-        name: 'Pad / Mitt Work: Sharp Combos & Defense',
-        category: 'padwork',
-        mode: 'partner',
-        roundDurationSeconds: 180,
-        restSeconds: 60,
-        intensity: 'fast',
-        comboOrCues: '1-2-Slip-2-3-2 | Catch partner jab → return 2-3-2 | Pull-counter 2 on partner feint',
-        partnerAlternativeName: 'Heavy Bag: Pull-Counter & Combo Flow',
-        partnerAlternativeCues: 'Use bag swing to time pull-2-3-2 and slip-rip body combinations.',
-        notes: 'Hit the center of the mitts with snap, not pushing.',
-        rounds: [
-          { id: 'br-p2-1', roundNumber: 1, durationSeconds: 180, restSeconds: 60, completed: false },
-          { id: 'br-p2-2', roundNumber: 2, durationSeconds: 180, restSeconds: 60, completed: false },
-          { id: 'br-p2-3', roundNumber: 3, durationSeconds: 180, restSeconds: 60, completed: false },
-          { id: 'br-p2-4', roundNumber: 4, durationSeconds: 180, restSeconds: 60, completed: false },
-        ],
-      },
-      {
-        id: 'bdrill-p3',
-        name: 'Glove-to-Glove Partner Counter Drills (Dutch Style)',
-        category: 'partner-drill',
-        mode: 'partner',
-        roundDurationSeconds: 180,
-        restSeconds: 60,
-        intensity: 'technical',
-        comboOrCues: 'A throws 1-2-3 to guard → B blocks & immediately fires 2-3-2 back → A rolls under & counters 3-2.',
-        partnerAlternativeName: 'Double-End Bag / Reflex Defense Drill',
-        partnerAlternativeCues: 'High guard tight blocks + 3-punch rapid combinations with head off-line.',
-        notes: 'Keep tight high guard and eyes open when absorbing on the gloves.',
-        rounds: [
-          { id: 'br-p3-1', roundNumber: 1, durationSeconds: 180, restSeconds: 60, completed: false },
-          { id: 'br-p3-2', roundNumber: 2, durationSeconds: 180, restSeconds: 60, completed: false },
-          { id: 'br-p3-3', roundNumber: 3, durationSeconds: 180, restSeconds: 60, completed: false },
-          { id: 'br-p3-4', roundNumber: 4, durationSeconds: 180, restSeconds: 60, completed: false },
-        ],
-      },
-      {
-        id: 'bdrill-p4',
-        name: 'Technical / Controlled Sparring',
-        category: 'sparring',
-        mode: 'partner',
-        roundDurationSeconds: 180,
-        restSeconds: 60,
-        intensity: 'technical',
-        comboOrCues: 'R1: Lead hand (Jab/Lead Hook) only | R2-R3: Open technical sparring at 50% power, 100% speed & IQ',
-        partnerAlternativeName: 'High-Pace Visualization Shadowboxing',
-        partnerAlternativeCues: '3 rounds championship pace: feints, level changes, check hooks, and ring generalship.',
-        rounds: [
-          { id: 'br-p4-1', roundNumber: 1, durationSeconds: 180, restSeconds: 60, completed: false },
-          { id: 'br-p4-2', roundNumber: 2, durationSeconds: 180, restSeconds: 60, completed: false },
-          { id: 'br-p4-3', roundNumber: 3, durationSeconds: 180, restSeconds: 60, completed: false },
-        ],
-      },
-    ],
-  },
+  createSpeedBoxingWorkoutTemplate(),
 ];
 
-export const DEFAULT_BOXING_LOGS: CompletedBoxingLog[] = [
-  {
-    id: 'boxing-log-sample-1',
-    workoutId: 'boxing-solo-bag-footwork',
-    workoutName: 'Boxing — Power, Speed, Fitness, and Abs',
-    mode: 'solo',
-    completedAt: '2026-10-04T19:15:00.000Z',
-    durationMinutes: 48,
-    totalRoundsCompleted: 13,
-    totalDrillsCompleted: 4,
-    drills: [
-      {
-        drillId: 'bdrill-1',
-        drillName: 'Boxer Skip & Rhythm Jump Rope',
-        category: 'warmup',
-        mode: 'solo',
-        roundsCompleted: 3,
-        totalRounds: 3,
-        roundDurationSeconds: 180,
-        comboOrCues: 'R1: Basic boxer step | R2: High knees + double-unders',
-      },
-      {
-        drillId: 'bdrill-3',
-        drillName: 'Heavy Bag: Outside-to-Inside Combinations',
-        category: 'bagwork',
-        mode: 'solo',
-        roundsCompleted: 4,
-        totalRounds: 4,
-        roundDurationSeconds: 180,
-        comboOrCues: '1-2-3(body)-3(head)-2',
-      },
-    ],
-    userNotes: 'Trained solo today. Left hook to the body felt super crisp on the heavy bag.',
-  },
-];
+export const DEFAULT_BOXING_LOGS: CompletedBoxingLog[] = [];
 
 export const DEFAULT_NUTRITION_LOGS: CompletedNutritionLog[] = [];
 export const DEFAULT_ROUTINE_LOGS: CompletedRoutineLog[] = [];
@@ -1783,26 +1729,7 @@ class LocalGymDatabase {
   }
 
   private separateCuesAndNotes(systems: WorkoutSystem[]): { systems: WorkoutSystem[]; migrated: boolean } {
-    let migrated = false;
-    const updated = systems.map((sys) => ({
-      ...sys,
-      days: sys.days.map((d) => ({
-        ...d,
-        exercises: d.exercises.map((ex) => {
-          // If exercise has no cues and notes starts with 'Target:' or cues bullet '•', migrate to cues
-          if (!ex.cues && ex.notes && (ex.notes.startsWith('Target:') || ex.notes.includes('•'))) {
-            migrated = true;
-            return {
-              ...ex,
-              cues: ex.notes,
-              notes: undefined,
-            };
-          }
-          return ex;
-        }),
-      })),
-    }));
-    return { systems: updated, migrated };
+    return migrateGymExerciseCuesFromNotes(systems);
   }
 
   ensureLowIntensityOsamaSplit(
@@ -2162,13 +2089,26 @@ class LocalGymDatabase {
   async loadDailyRoutines(): Promise<DailyRoutineItem[]> {
     if (!this.isBrowser) return DEFAULT_DAILY_ROUTINES;
     try {
+      let loaded: DailyRoutineItem[] | null = null;
       const idbVal = await get<DailyRoutineItem[]>('osama_daily_routines');
-      if (idbVal && Array.isArray(idbVal) && idbVal.length > 0) return idbVal;
+      if (idbVal && Array.isArray(idbVal) && idbVal.length > 0) {
+        loaded = idbVal;
+      } else {
+        const lsVal = localStorage.getItem('osama_daily_routines');
+        if (lsVal) {
+          const parsed = JSON.parse(lsVal);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            loaded = parsed;
+          }
+        }
+      }
 
-      const lsVal = localStorage.getItem('osama_daily_routines');
-      if (lsVal) {
-        const parsed = JSON.parse(lsVal);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (loaded) {
+        const { routines, migrated } = migrateRoutineCuesFromNotes(loaded);
+        if (migrated) {
+          await this.saveDailyRoutines(routines);
+        }
+        return routines;
       }
     } catch (e) {
       console.warn('Error reading daily routines', e);
@@ -2243,15 +2183,80 @@ class LocalGymDatabase {
     }
   }
 
+  ensureTwoBoxingSessions(
+    workouts: BoxingWorkout[],
+    flagKey = 'osama_reconciled_boxing_v2'
+  ): {
+    workouts: BoxingWorkout[];
+    migrated: boolean;
+    seededSpeed: boolean;
+    removedPartnerTemplate: boolean;
+  } {
+    if (!this.isBrowser) {
+      return {
+        workouts,
+        migrated: false,
+        seededSpeed: false,
+        removedPartnerTemplate: false,
+      };
+    }
+
+    try {
+      if (localStorage.getItem(flagKey) === '1') {
+        return {
+          workouts,
+          migrated: false,
+          seededSpeed: false,
+          removedPartnerTemplate: false,
+        };
+      }
+    } catch {
+      return {
+        workouts,
+        migrated: false,
+        seededSpeed: false,
+        removedPartnerTemplate: false,
+      };
+    }
+
+    const defaultTemplate =
+      DEFAULT_BOXING_WORKOUTS.find((w) => w.id === 'boxing-solo-bag-footwork') ||
+      DEFAULT_BOXING_WORKOUTS[0];
+    const speedTemplate = createSpeedBoxingWorkoutTemplate();
+
+    const result = reconcileBoxingWorkoutsCatalog(workouts, {
+      defaultWorkout: defaultTemplate,
+      speedWorkout: speedTemplate,
+    });
+
+    try {
+      localStorage.setItem(flagKey, '1');
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    return {
+      workouts: result.workouts,
+      migrated: result.changed,
+      seededSpeed: result.seededSpeed,
+      removedPartnerTemplate: result.removedPartnerTemplate,
+    };
+  }
+
   async loadBoxingWorkouts(): Promise<BoxingWorkout[]> {
     if (!this.isBrowser) return DEFAULT_BOXING_WORKOUTS;
     try {
+      const processRaw = (raw: BoxingWorkout[]) => {
+        const reconciled = this.ensureTwoBoxingSessions(raw);
+        const normalized = this.normalizeBoxingWorkouts(reconciled.workouts);
+        this.healBoxingStorage(normalized);
+        return normalized;
+      };
+
       // 1. Primary IndexedDB
       const idbVal = await get<BoxingWorkout[]>('osama_boxing_workouts');
       if (idbVal && Array.isArray(idbVal) && idbVal.length > 0) {
-        const normalized = this.normalizeBoxingWorkouts(idbVal);
-        this.healBoxingStorage(normalized);
-        return normalized;
+        return processRaw(idbVal);
       }
 
       // 2. Primary LocalStorage
@@ -2259,18 +2264,14 @@ class LocalGymDatabase {
       if (lsVal) {
         const parsed = JSON.parse(lsVal);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const normalized = this.normalizeBoxingWorkouts(parsed);
-          this.healBoxingStorage(normalized);
-          return normalized;
+          return processRaw(parsed);
         }
       }
 
       // 3. Vault Backup in IndexedDB
       const vaultIdb = await get<BoxingWorkout[]>('osama_vault_boxing_workouts');
       if (vaultIdb && Array.isArray(vaultIdb) && vaultIdb.length > 0) {
-        const normalized = this.normalizeBoxingWorkouts(vaultIdb);
-        this.healBoxingStorage(normalized);
-        return normalized;
+        return processRaw(vaultIdb);
       }
 
       // 4. Vault Backup in LocalStorage
@@ -2278,13 +2279,16 @@ class LocalGymDatabase {
       if (vaultLs) {
         const parsed = JSON.parse(vaultLs);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const normalized = this.normalizeBoxingWorkouts(parsed);
-          this.healBoxingStorage(normalized);
-          return normalized;
+          return processRaw(parsed);
         }
       }
     } catch (e) {
       console.warn('Error reading boxing workouts', e);
+    }
+    try {
+      localStorage.setItem('osama_reconciled_boxing_v2', '1');
+    } catch {
+      // Ignore
     }
     return DEFAULT_BOXING_WORKOUTS;
   }
@@ -2314,13 +2318,21 @@ class LocalGymDatabase {
   async loadBoxingLogs(): Promise<CompletedBoxingLog[]> {
     if (!this.isBrowser) return DEFAULT_BOXING_LOGS;
     try {
+      const cleanupIfNeeded = async (raw: CompletedBoxingLog[]) => {
+        const cleaned = reconcileBoxingLogsCleanup(raw);
+        if (cleaned.changed) {
+          await this.saveBoxingLogs(cleaned.logs);
+        }
+        return cleaned.logs;
+      };
+
       const idbVal = await get<CompletedBoxingLog[]>('osama_boxing_logs');
-      if (idbVal && Array.isArray(idbVal)) return idbVal;
+      if (idbVal && Array.isArray(idbVal)) return await cleanupIfNeeded(idbVal);
 
       const lsVal = localStorage.getItem('osama_boxing_logs');
       if (lsVal) {
         const parsed = JSON.parse(lsVal);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) return await cleanupIfNeeded(parsed);
       }
     } catch (e) {
       console.warn('Error reading boxing logs', e);
@@ -2493,15 +2505,25 @@ class LocalGymDatabase {
       }
       if (Array.isArray(data.boxingWorkouts)) {
         const existing = await this.loadBoxingWorkouts();
-        await this.saveBoxingWorkouts(
-          mergeByKey(existing, data.boxingWorkouts as BoxingWorkout[], (w) => w.id)
-        );
+        const merged = mergeByKey(existing, data.boxingWorkouts as BoxingWorkout[], (w) => w.id);
+        const defaultTemplate =
+          DEFAULT_BOXING_WORKOUTS.find((w) => w.id === 'boxing-solo-bag-footwork') ||
+          DEFAULT_BOXING_WORKOUTS[0];
+        const reconciled = reconcileBoxingWorkoutsCatalog(merged, {
+          defaultWorkout: defaultTemplate,
+          speedWorkout: createSpeedBoxingWorkoutTemplate(),
+        });
+        await this.saveBoxingWorkouts(this.normalizeBoxingWorkouts(reconciled.workouts));
       }
       if (Array.isArray(data.boxingLogs)) {
         const existing = await this.loadBoxingLogs();
-        await this.saveBoxingLogs(
-          mergeByKey(existing, data.boxingLogs as CompletedBoxingLog[], (l) => l.id)
+        const mergedLogs = mergeByKey(
+          existing,
+          data.boxingLogs as CompletedBoxingLog[],
+          (l) => l.id
         );
+        const cleanedLogs = reconcileBoxingLogsCleanup(mergedLogs);
+        await this.saveBoxingLogs(cleanedLogs.logs);
       }
       if (Array.isArray(data.nutritionLogs)) {
         const existing = await this.loadNutritionLogs();

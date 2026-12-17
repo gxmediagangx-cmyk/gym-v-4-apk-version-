@@ -10,6 +10,7 @@ import {
 } from '@/lib/types';
 import { WorkoutRoutineHub } from './WorkoutRoutineHub';
 import { ActiveWorkoutSession } from './ActiveWorkoutSession';
+import { resolveGymExercisesOnSessionComplete } from '@/lib/notes-warnings-helpers';
 
 interface WorkoutSystemViewProps {
   systems: WorkoutSystem[];
@@ -234,41 +235,11 @@ export const WorkoutSystemView: React.FC<WorkoutSystemViewProps> = ({
         if (d.id === activeDay.id) {
           return {
             ...d,
-            exercises: d.exercises.map((ex) => {
-              let updatedWarning = ex.warning;
-              let updatedWarningCreatedAt = ex.warningCreatedAt;
-              let updatedWarningCreatedDayId = ex.warningCreatedDayId;
-              let updatedWarningCreatedVariant = ex.warningCreatedVariant;
-              let updatedWarningSessionLogId = ex.warningSessionLogId;
-
-              if (ex.warning) {
-                const isCreatedInThisSession = ex.warningSessionLogId === log.id;
-                const isMatchingDay = !ex.warningCreatedDayId || ex.warningCreatedDayId === activeDay.id;
-                const isMatchingVariant =
-                  !activeDay.hasVariations ||
-                  !ex.warningCreatedVariant ||
-                  ex.warningCreatedVariant === log.variant;
-
-                // Auto-delete only when it has lived across a full week cycle (not created in this session, and saving matching day)
-                if (!isCreatedInThisSession && isMatchingDay && isMatchingVariant) {
-                  updatedWarning = undefined;
-                  updatedWarningCreatedAt = undefined;
-                  updatedWarningCreatedDayId = undefined;
-                  updatedWarningCreatedVariant = undefined;
-                  updatedWarningSessionLogId = undefined;
-                }
-              }
-
-              return {
-                ...ex,
-                notes: '', // Reset today's session note for the next workout!
-                warning: updatedWarning,
-                warningCreatedAt: updatedWarningCreatedAt,
-                warningCreatedDayId: updatedWarningCreatedDayId,
-                warningCreatedVariant: updatedWarningCreatedVariant,
-                warningSessionLogId: updatedWarningSessionLogId,
-                sets: ex.sets.map((s) => ({ ...s, completed: false })),
-              };
+            exercises: resolveGymExercisesOnSessionComplete({
+              exercises: d.exercises,
+              day: d,
+              completedLogId: log.id,
+              completedVariant: log.variant,
             }),
           };
         }

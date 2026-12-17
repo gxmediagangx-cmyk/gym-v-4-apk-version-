@@ -46,6 +46,7 @@ import {
 } from 'lucide-react';
 import { formatSafeDate, formatSafeNumber } from '@/lib/utils';
 import { soundManager } from '@/lib/sound';
+import { getBoxingSessionKind } from '@/lib/boxing-helpers';
 import {
   computeWeeklyActivitySummary,
   getSessionVibeDisplay,
@@ -99,6 +100,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [copiedHistoryType, setCopiedHistoryType] = useState<'gym' | 'nutrition' | 'routines' | 'combined' | null>(null);
   const [showReportPreview, setShowReportPreview] = useState(true);
   const [historyFilter, setHistoryFilter] = useState<'all' | 'gym' | 'boxing' | 'nutrition' | 'routines'>('all');
+  const [boxingSessionFilter, setBoxingSessionFilter] = useState<'all' | 'default' | 'speed'>('all');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(workoutLogs[0]?.id || null);
   const [confirmDeleteRoutineLogId, setConfirmDeleteRoutineLogId] = useState<string | null>(null);
   const [lastBackupIso, setLastBackupIso] = useState<string | null>(() => {
@@ -741,35 +743,107 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       )}
 
       {/* BOXING SESSION LOGS */}
-      {(historyFilter === 'all' || historyFilter === 'boxing') && (
+      {(historyFilter === 'all' || historyFilter === 'boxing') && (() => {
+        const filteredBoxingLogs = boxingLogs.filter(
+          (bLog) => boxingSessionFilter === 'all' || getBoxingSessionKind(bLog) === boxingSessionFilter
+        );
+
+        return (
         <div className="space-y-2.5">
-          <div className="px-1 text-xs font-black uppercase tracking-wider text-zinc-400">
-            Saved Boxing Trainings ({boxingLogs.length})
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <span className="text-xs font-black uppercase tracking-wider text-zinc-400">
+              Saved Boxing Trainings ({filteredBoxingLogs.length})
+            </span>
+
+            {boxingLogs.length > 0 && (
+              <div className="flex items-center gap-1 rounded-lg bg-[#0e0e13] p-0.5 border border-white/[0.06]">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'default', label: 'Default' },
+                    { id: 'speed', label: 'Speed' },
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setBoxingSessionFilter(pill.id)}
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-black uppercase tracking-wider transition cursor-pointer ${
+                      boxingSessionFilter === pill.id
+                        ? 'bg-[#d4b26f] text-black'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {boxingLogs.length === 0 ? (
+          {filteredBoxingLogs.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
-              No completed boxing sessions yet. Hit &quot;Complete Boxing Session&quot; in the Boxing tab!
+              {boxingLogs.length === 0
+                ? 'No completed boxing sessions yet. Hit "Complete Boxing Session" in the Boxing tab!'
+                : 'No logs yet for this boxing version.'}
             </div>
           ) : (
-            boxingLogs.map((bLog) => {
+            filteredBoxingLogs.map((bLog) => {
               const dateStr = formatSafeDate(bLog.completedAt, { withWeekday: true });
+              const sessionKind = getBoxingSessionKind(bLog);
               return (
                 <div
                   key={bLog.id}
                   className="rounded-2xl border border-white/[0.07] bg-[#121217] p-4 space-y-2.5"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#181820] text-[#eed891] border border-white/5">
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                          sessionKind === 'speed'
+                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                            : 'bg-[#181820] text-[#eed891] border-white/5'
+                        }`}
+                      >
                         <Flame className="h-4 w-4" />
                       </div>
                       <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${
+                              sessionKind === 'speed'
+                                ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                                : sessionKind === 'default'
+                                ? 'bg-[#d4b26f]/15 text-[#eed891] border border-[#d4b26f]/30'
+                                : 'bg-zinc-800 text-zinc-300 border border-white/10'
+                            }`}
+                          >
+                            {sessionKind === 'speed'
+                              ? 'Speed Boxing'
+                              : sessionKind === 'default'
+                              ? 'Default Boxing'
+                              : 'Custom Boxing'}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                              bLog.mode === 'partner'
+                                ? 'bg-amber-500/15 text-amber-300'
+                                : 'bg-zinc-800/80 text-zinc-300'
+                            }`}
+                          >
+                            {bLog.mode === 'partner' ? 'Partner' : 'Solo'}
+                          </span>
+                        </div>
                         <h4 className="text-sm font-bold text-white truncate">
                           {bLog.workoutName}
                         </h4>
-                        <div className="text-xs text-zinc-400 font-mono mt-0.5">
-                          <span suppressHydrationWarning>{dateStr}</span> · {bLog.durationMinutes} min ·{' '}
+                        <div className="text-xs text-zinc-400 font-mono mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <span suppressHydrationWarning>{dateStr}</span>
+                          {bLog.startTime && bLog.endTime && (
+                            <span>· {bLog.startTime} → {bLog.endTime}</span>
+                          )}
+                          <span>· {bLog.durationMinutes} min</span>
+                          <span>·</span>
                           <span className="text-[#eed891]">{bLog.totalRoundsCompleted} Rds</span>
                         </div>
                       </div>
@@ -779,7 +853,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onDeleteBoxingLog(bLog.id)}
-                        className="p-1.5 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                        className="p-1.5 text-zinc-500 hover:text-rose-400 cursor-pointer shrink-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -835,7 +909,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             })
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* NUTRITION DAY LOGS */}
       {(historyFilter === 'all' || historyFilter === 'nutrition') && (

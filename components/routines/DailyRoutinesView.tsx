@@ -39,6 +39,34 @@ import {
 import { formatSafeNumber } from '@/lib/utils';
 import { RoutineMovementCard } from './RoutineMovementCard';
 import { firebaseSync } from '@/lib/firebase-sync';
+import {
+  resolveRoutineWarningsOnSave,
+  type RoutineWarningMetaMap,
+} from '@/lib/notes-warnings-helpers';
+
+const ROUTINE_WARNING_META_KEY = 'osama_routine_warning_meta_v1';
+const ROUTINE_SESSION_NOTES_KEY = 'osama_routine_session_notes';
+
+function loadRoutineWarningMeta(): RoutineWarningMetaMap {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(ROUTINE_WARNING_META_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as RoutineWarningMetaMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveRoutineWarningMeta(meta: RoutineWarningMetaMap): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(ROUTINE_WARNING_META_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface DailyRoutinesViewProps {
   onBackToWorkout?: () => void;
@@ -68,8 +96,30 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [copiedReport, setCopiedReport] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
-  const [routineSessionNotes, setRoutineSessionNotes] = useState('');
+  const [routineSessionNotes, setRoutineSessionNotes] = useState(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        return localStorage.getItem(ROUTINE_SESSION_NOTES_KEY) || '';
+      } catch {
+        // Ignore
+      }
+    }
+    return '';
+  });
   const [routineLogInstanceId] = useState(() => `routine-log-${Date.now()}`);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (!routineSessionNotes) {
+        localStorage.removeItem(ROUTINE_SESSION_NOTES_KEY);
+      } else {
+        localStorage.setItem(ROUTINE_SESSION_NOTES_KEY, routineSessionNotes);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [routineSessionNotes]);
 
   // Hand Grip state (0 to 2,000 reps)
   const [handGripReps, setHandGripReps] = useState<number>(0);
@@ -88,6 +138,7 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
     weight?: string;
     targetSets?: string;
     targetReps?: string;
+    cues?: string;
     notes?: string;
     warning?: string;
   } | null>(null);
@@ -338,6 +389,7 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
       weight: '10',
       targetSets: '3',
       targetReps: '15',
+      cues: '',
       notes: '',
       warning: '',
     });
@@ -358,6 +410,7 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
       weight: item.weight !== undefined ? String(item.weight) : '',
       targetSets: item.targetSets ? String(item.targetSets) : '',
       targetReps: item.targetReps ? String(item.targetReps) : '',
+      cues: item.cues || '',
       notes: item.notes || '',
       warning: item.warning || '',
     });
@@ -372,8 +425,19 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
     const parsedWeight = editorState.weight ? parseFloat(editorState.weight) : undefined;
     const parsedSets = editorState.targetSets ? parseInt(editorState.targetSets, 10) : undefined;
     const parsedReps = editorState.targetReps ? parseInt(editorState.targetReps, 10) : undefined;
+    const nextWarning = editorState.warning?.trim() || undefined;
+    const meta = loadRoutineWarningMeta();
 
     if (editorState.mode === 'edit' && editorState.itemId) {
+      const prevItem = routines.find((r) => r.id === editorState.itemId);
+      const prevWarning = prevItem?.warning?.trim() || undefined;
+      if (!nextWarning) {
+        delete meta[editorState.itemId];
+      } else if (nextWarning !== prevWarning) {
+        meta[editorState.itemId] = { createdDateKey: todayKey, sessionId: routineLogInstanceId };
+      }
+      saveRoutineWarningMeta(meta);
+
       const updated = routines.map((r) =>
         r.id === editorState.itemId
           ? {
@@ -385,8 +449,9 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
               weight: editorState.trackingMode === 'weight_reps' && parsedWeight && !isNaN(parsedWeight) ? parsedWeight : undefined,
               targetSets: parsedSets && !isNaN(parsedSets) ? parsedSets : undefined,
               targetReps: parsedReps && !isNaN(parsedReps) ? parsedReps : undefined,
+              cues: editorState.cues?.trim() || undefined,
               notes: editorState.notes?.trim() || undefined,
-              warning: editorState.warning?.trim() || undefined,
+              warning: nextWarning,
             }
           : r
       );
@@ -395,8 +460,13 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
       firebaseSync.queueDailyRoutinesSync(updated);
     } else {
       const sameTypeCount = routines.filter((r) => r.routineType === editorState.routineType).length;
+      const newId = `dr-custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      if (nextWarning) {
+        meta[newId] = { createdDateKey: todayKey, sessionId: routineLogInstanceId };
+        saveRoutineWarningMeta(meta);
+      }
       const newItem: DailyRoutineItem = {
-        id: `dr-custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: newId,
         routineType: editorState.routineType,
         title: editorState.title.trim(),
         category: editorState.category,
@@ -405,8 +475,9 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
         weight: editorState.trackingMode === 'weight_reps' && parsedWeight && !isNaN(parsedWeight) ? parsedWeight : undefined,
         targetSets: parsedSets && !isNaN(parsedSets) ? parsedSets : undefined,
         targetReps: parsedReps && !isNaN(parsedReps) ? parsedReps : undefined,
+        cues: editorState.cues?.trim() || undefined,
         notes: editorState.notes?.trim() || undefined,
-        warning: editorState.warning?.trim() || undefined,
+        warning: nextWarning,
         completed: false,
         order: sameTypeCount + 1,
       };
@@ -434,8 +505,17 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
   // Save inline warning
   const handleSaveInlineWarning = (itemId: string) => {
     soundManager.playClickPop();
+    const trimmed = inlineWarningText.trim() || undefined;
+    const meta = loadRoutineWarningMeta();
+    if (!trimmed) {
+      delete meta[itemId];
+    } else {
+      meta[itemId] = { createdDateKey: todayKey, sessionId: routineLogInstanceId };
+    }
+    saveRoutineWarningMeta(meta);
+
     const updated = routines.map((r) =>
-      r.id === itemId ? { ...r, warning: inlineWarningText.trim() || undefined } : r
+      r.id === itemId ? { ...r, warning: trimmed } : r
     );
     setRoutines(updated);
     localDb.saveDailyRoutines(updated);
@@ -603,11 +683,41 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
     };
 
     onSaveRoutineLog?.(log);
+
+    // Clear prior-day caution warnings once routines are trained & saved again today,
+    // while keeping warnings created/updated today intact through tonight's routine.
+    const currentMeta = loadRoutineWarningMeta();
+    const resolvedWarnings = resolveRoutineWarningsOnSave({
+      routines,
+      warningMeta: currentMeta,
+      todayDateKey: todayKey,
+      currentSessionId: routineLogInstanceId,
+    });
+    saveRoutineWarningMeta(resolvedWarnings.nextWarningMeta);
+    if (resolvedWarnings.clearedCount > 0) {
+      setRoutines(resolvedWarnings.routines);
+      localDb.saveDailyRoutines(resolvedWarnings.routines);
+      firebaseSync.queueDailyRoutinesSync(resolvedWarnings.routines);
+    }
+
     setSavedToast(true);
     setTimeout(() => setSavedToast(false), 2600);
   };
 
   const handleUpdateRoutineItem = (updated: DailyRoutineItem) => {
+    const prevItem = routines.find((r) => r.id === updated.id);
+    const prevWarning = prevItem?.warning?.trim() || undefined;
+    const nextWarning = updated.warning?.trim() || undefined;
+    if (prevWarning !== nextWarning) {
+      const meta = loadRoutineWarningMeta();
+      if (!nextWarning) {
+        delete meta[updated.id];
+      } else {
+        meta[updated.id] = { createdDateKey: todayKey, sessionId: routineLogInstanceId };
+      }
+      saveRoutineWarningMeta(meta);
+    }
+
     const nextRoutines = routines.map((r) => (r.id === updated.id ? updated : r));
     setRoutines(nextRoutines);
     localDb.saveDailyRoutines(nextRoutines);
@@ -1454,17 +1564,31 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
               />
             </div>
 
-            {/* Notes / Execution Cues */}
+            {/* Focus & Form Cues (Permanent) */}
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-zinc-400 mb-1">
-                Notes &amp; Execution Cues (Optional)
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#d4b26f] mb-1">
+                Focus &amp; Form Cue (Permanent · Short lines)
               </label>
               <textarea
                 rows={2}
-                placeholder="e.g. Keep spine neutral, breathe through nose, 30s rest between circuits..."
+                placeholder={'• Keep spine neutral\n• Breathe calmly through nose'}
+                value={editorState.cues || ''}
+                onChange={(e) => setEditorState({ ...editorState, cues: e.target.value })}
+                className="w-full rounded-xl border border-[#d4b26f]/30 bg-zinc-950 p-3 text-sm font-mono text-white focus:border-[#d4b26f] focus:outline-none resize-none"
+              />
+            </div>
+
+            {/* Today's Session Note (Temporary) */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-sky-300 mb-1">
+                Today&apos;s Session Note (Temporary · Resets daily)
+              </label>
+              <textarea
+                rows={2}
+                placeholder="e.g. Left hip felt tight during warm-up today..."
                 value={editorState.notes || ''}
                 onChange={(e) => setEditorState({ ...editorState, notes: e.target.value })}
-                className="w-full rounded-xl border border-white/15 bg-zinc-950 p-3 text-sm text-white focus:border-[#d4b26f] focus:outline-none resize-none"
+                className="w-full rounded-xl border border-sky-500/30 bg-zinc-950 p-3 text-sm text-white focus:border-sky-400 focus:outline-none resize-none"
               />
             </div>
 

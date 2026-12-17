@@ -10,9 +10,26 @@ import {
   Minus,
   ChevronUp,
   ChevronDown,
+  X,
+  EyeOff,
 } from 'lucide-react';
 import { soundManager } from '@/lib/sound';
 import { useMounted } from '@/hooks/use-mounted';
+
+const REST_TIMER_STORAGE_KEY = 'osama_rest_timer_state_v1';
+
+interface PersistedRestTimerState {
+  totalSeconds: number;
+  secondsLeft: number;
+  isRunning: boolean;
+  endTimestamp: number | null;
+  isMinimized: boolean;
+  isHidden?: boolean;
+  timerLabel: string;
+  hasCompletedRecently: boolean;
+  setsRestVal: number;
+  exercisesRestVal: number;
+}
 
 interface RestTimerProps {
   initialSeconds?: number;
@@ -47,12 +64,14 @@ export const RestTimer: React.FC<RestTimerProps> = ({
   const [isRunning, setIsRunning] = useState(false);
   const [endTimestamp, setEndTimestamp] = useState<number | null>(null);
   const [isMinimized, setIsMinimized] = useState(true);
+  const [isHidden, setIsHidden] = useState(false);
   const [timerLabel, setTimerLabel] = useState<string>('Rest Interval');
   const [hasCompletedRecently, setHasCompletedRecently] = useState(false);
   const [prevTriggerId, setPrevTriggerId] = useState<string | null>(null);
   const [prevForceOpen, setPrevForceOpen] = useState<number | undefined>(undefined);
   const [setsRestVal, setSetsRestVal] = useState(restBetweenSetsSeconds);
   const [exercisesRestVal, setExercisesRestVal] = useState(restBetweenExercisesSeconds);
+  const [hydratedFromStorage, setHydratedFromStorage] = useState(false);
 
   const prevSetsRestRef = React.useRef(restBetweenSetsSeconds);
   const prevExercisesRestRef = React.useRef(restBetweenExercisesSeconds);
@@ -61,6 +80,83 @@ export const RestTimer: React.FC<RestTimerProps> = ({
   useEffect(() => {
     startMinimizedRef.current = startMinimized;
   }, [startMinimized]);
+
+  // Restore running/paused rest timer state seamlessly across mobile page refreshes
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(REST_TIMER_STORAGE_KEY);
+        if (raw) {
+          const saved = JSON.parse(raw) as Partial<PersistedRestTimerState>;
+          if (typeof saved.totalSeconds === 'number') setTotalSeconds(saved.totalSeconds);
+          if (typeof saved.timerLabel === 'string') setTimerLabel(saved.timerLabel);
+          if (typeof saved.setsRestVal === 'number') setSetsRestVal(saved.setsRestVal);
+          if (typeof saved.exercisesRestVal === 'number') setExercisesRestVal(saved.exercisesRestVal);
+          if (typeof saved.isMinimized === 'boolean') setIsMinimized(saved.isMinimized);
+          if (typeof saved.isHidden === 'boolean') setIsHidden(saved.isHidden);
+
+          if (saved.isRunning && typeof saved.endTimestamp === 'number') {
+            const remaining = Math.max(0, Math.ceil((saved.endTimestamp - Date.now()) / 1000));
+            if (remaining > 0) {
+              setSecondsLeft(remaining);
+              setEndTimestamp(saved.endTimestamp);
+              setIsRunning(true);
+              setHasCompletedRecently(false);
+            } else {
+              setSecondsLeft(0);
+              setEndTimestamp(null);
+              setIsRunning(false);
+              setHasCompletedRecently(true);
+            }
+          } else {
+            if (typeof saved.secondsLeft === 'number') setSecondsLeft(saved.secondsLeft);
+            setEndTimestamp(null);
+            setIsRunning(false);
+            setHasCompletedRecently(Boolean(saved.hasCompletedRecently));
+          }
+        }
+      } catch {
+        // Ignore storage restore errors
+      } finally {
+        setHydratedFromStorage(true);
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  // Persist timer state changes so offline refresh never drops countdown
+  useEffect(() => {
+    if (!hydratedFromStorage || typeof window === 'undefined') return;
+    try {
+      const snapshot: PersistedRestTimerState = {
+        totalSeconds,
+        secondsLeft,
+        isRunning,
+        endTimestamp,
+        isMinimized,
+        isHidden,
+        timerLabel,
+        hasCompletedRecently,
+        setsRestVal,
+        exercisesRestVal,
+      };
+      localStorage.setItem(REST_TIMER_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [
+    hydratedFromStorage,
+    totalSeconds,
+    secondsLeft,
+    isRunning,
+    endTimestamp,
+    isMinimized,
+    isHidden,
+    timerLabel,
+    hasCompletedRecently,
+    setsRestVal,
+    exercisesRestVal,
+  ]);
 
   // Keep local values synced if updated from Settings tab safely via useEffect
   useEffect(() => {
@@ -87,6 +183,7 @@ export const RestTimer: React.FC<RestTimerProps> = ({
       setEndTimestamp(Date.now() + triggerStart.seconds * 1000);
       setTimerLabel(triggerStart.label || (triggerStart.seconds >= 120 ? 'Exercise Rest' : 'Set Rest'));
       setIsRunning(true);
+      setIsHidden(false);
       setIsMinimized(Boolean(startMinimizedRef.current));
       setHasCompletedRecently(false);
     }, 0);
@@ -98,6 +195,7 @@ export const RestTimer: React.FC<RestTimerProps> = ({
     if (forceOpenTrigger && forceOpenTrigger !== prevForceOpen) {
       const timer = setTimeout(() => {
         setPrevForceOpen(forceOpenTrigger);
+        setIsHidden(false);
         setIsMinimized(false);
         if (!isRunning && secondsLeft === 0) {
           const target = restBetweenSetsSeconds || 90;
@@ -245,18 +343,21 @@ export const RestTimer: React.FC<RestTimerProps> = ({
     return null;
   }
 
-  // MINIMIZED FLOATING PILL (Only shown when timer is actively running or just completed, so it never covers text when idle)
+  // MINIMIZED FLOATING PILL (Only shown when timer is actively running or just completed, and not dismissed/hidden)
   if (isMinimized) {
-    if (!isRunning && !hasCompletedRecently) {
+    if (isHidden || (!isRunning && !hasCompletedRecently)) {
       return null;
     }
 
     return (
       <div className="fixed bottom-[calc(82px+env(safe-area-inset-bottom))] left-0 right-0 z-40 pointer-events-none">
-        <div className="mx-auto flex max-w-[430px] justify-end px-3.5">
+        <div className="mx-auto flex max-w-[430px] items-center justify-end gap-1.5 px-3.5">
           <button
             type="button"
-            onClick={() => setIsMinimized(false)}
+            onClick={() => {
+              setIsMinimized(false);
+              setIsHidden(false);
+            }}
             className={`pointer-events-auto flex min-h-[46px] items-center gap-2 rounded-full border px-4 py-2.5 shadow-2xl backdrop-blur-2xl transition-all active:scale-95 touch-manipulation cursor-pointer ${
               hasCompletedRecently
                 ? 'border-[#d4b26f] bg-[#d4b26f]/25 text-[#eed891] animate-pulse ring-2 ring-[#d4b26f]/30'
@@ -277,6 +378,19 @@ export const RestTimer: React.FC<RestTimerProps> = ({
               {hasCompletedRecently ? 'READY!' : formatTime(secondsLeft)}
             </span>
             <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundManager.playClickPop();
+              setIsHidden(true);
+            }}
+            className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#14141a]/95 text-zinc-400 hover:text-white hover:border-white/30 shadow-xl backdrop-blur-2xl active:scale-90 transition touch-manipulation cursor-pointer"
+            title="Hide floating timer pill"
+            aria-label="Hide floating timer pill"
+          >
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -303,13 +417,13 @@ export const RestTimer: React.FC<RestTimerProps> = ({
 
         <div className="p-4 overflow-y-auto no-scrollbar space-y-3.5">
           {/* Header */}
-          <div className="flex items-center justify-between text-xs pb-2 border-b border-white/[0.06]">
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#d4b26f]/15 text-[#d4b26f]">
+          <div className="flex items-center justify-between text-xs pb-2 border-b border-white/[0.06] gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#d4b26f]/15 text-[#d4b26f] shrink-0">
                 <Timer className="w-4 h-4" />
               </div>
-              <div>
-                <span className="text-xs font-black uppercase tracking-wider text-[#d4b26f] block">
+              <div className="min-w-0">
+                <span className="text-xs font-black uppercase tracking-wider text-[#d4b26f] block truncate">
                   {hasCompletedRecently
                     ? 'Rest Complete · Ready!'
                     : isRunning
@@ -322,15 +436,30 @@ export const RestTimer: React.FC<RestTimerProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setIsMinimized(true)}
-              className="flex items-center gap-1 rounded-xl bg-zinc-800 px-3 py-1.5 text-xs font-bold text-zinc-200 hover:text-white active:scale-95 transition"
-              title="Minimize timer"
-            >
-              <span>Hide</span>
-              <ChevronDown className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playClickPop();
+                  setIsHidden(true);
+                  setIsMinimized(true);
+                }}
+                className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#1a1a24] px-2.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white active:scale-95 transition cursor-pointer"
+                title="Hide floating pill completely"
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                <span>Hide</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsMinimized(true)}
+                className="flex items-center gap-1 rounded-xl bg-zinc-800 px-2.5 py-1.5 text-xs font-bold text-zinc-200 hover:text-white active:scale-95 transition cursor-pointer"
+                title="Minimize to floating pill"
+              >
+                <span>Pill</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           {/* Unified Top Rest Intervals Menu */}

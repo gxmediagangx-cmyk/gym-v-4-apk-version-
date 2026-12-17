@@ -50,10 +50,15 @@ import {
 import { soundManager } from '@/lib/sound';
 import { APP_THEMES } from '@/lib/themes';
 import { computeActiveMomentumStreak } from '@/lib/training-helpers';
+import { rolloverTemporaryNotesForNewDay } from '@/lib/notes-warnings-helpers';
 import { useFirebaseAuth } from '@/components/auth/FirebaseAuthProvider';
 import { useOnlineStatus } from '@/hooks/use-online';
 import { firebaseSync } from '@/lib/firebase-sync';
 import type { AppDataSnapshot, CloudSyncState } from '@/lib/firebase-sync-helpers';
+
+const ACTIVE_TAB_STORAGE_KEY = 'osama_active_tab';
+const NOTES_LAST_FITNESS_DATE_KEY = 'osama_notes_last_fitness_date';
+const VALID_TABS: readonly ActiveTab[] = ['workouts', 'boxing', 'routines', 'meals', 'history', 'settings'];
 
 export function GymApp() {
   const { user, authReady, openAuthModal } = useFirebaseAuth();
@@ -88,7 +93,29 @@ export function GymApp() {
   const [isAIModalOpen, setIsAIModalOpen] = useState(false);
   const [copiedExportType, setCopiedExportType] = useState<'gym' | 'nutrition' | 'routines' | 'combined' | null>(null);
 
-  // Load from Storage
+  // Keep latest state in refs for overnight 5:00 AM rollover checks
+  const workoutSystemsRef = React.useRef<WorkoutSystem[]>(workoutSystems);
+  const boxingWorkoutsRef = React.useRef<BoxingWorkout[]>(boxingWorkouts);
+
+  useEffect(() => {
+    workoutSystemsRef.current = workoutSystems;
+  }, [workoutSystems]);
+
+  useEffect(() => {
+    boxingWorkoutsRef.current = boxingWorkouts;
+  }, [boxingWorkouts]);
+
+  // Persist active tab across mobile reloads/offline sessions
+  useEffect(() => {
+    if (!mounted || typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [mounted, activeTab]);
+
+  // Load from Storage + apply automatic 5:00 AM new-day temporary notes rollover
   useEffect(() => {
     async function initData() {
       try {
@@ -102,6 +129,7 @@ export function GymApp() {
           savedBoxingLogs,
           savedNutritionLogs,
           savedRoutineLogs,
+          savedRoutines,
         ] = await Promise.all([
           localDb.loadSettings(),
           localDb.loadWorkoutSystems(),
@@ -112,14 +140,74 @@ export function GymApp() {
           localDb.loadBoxingLogs(),
           localDb.loadNutritionLogs(),
           localDb.loadRoutineLogs(),
+          localDb.loadDailyRoutines(),
         ]);
 
+        const todayKey = getTodayDateKey();
+        const lastDateKey =
+          typeof window !== 'undefined'
+            ? localStorage.getItem(NOTES_LAST_FITNESS_DATE_KEY)
+            : todayKey;
+
+        const rolled = rolloverTemporaryNotesForNewDay({
+          workoutSystems: savedWorkouts,
+          boxingWorkouts: savedBoxingWorkouts,
+          dailyRoutines: savedRoutines,
+          lastDateKey,
+          todayDateKey: todayKey,
+        });
+
+        let finalWorkouts = savedWorkouts;
+        let finalBoxing = savedBoxingWorkouts;
+
+        if (rolled.workoutsChanged) {
+          finalWorkouts = rolled.workoutSystems;
+          await localDb.saveWorkoutSystems(finalWorkouts);
+          firebaseSync.queueWorkoutSystemsSync(finalWorkouts);
+        }
+        if (rolled.boxingChanged) {
+          finalBoxing = rolled.boxingWorkouts;
+          await localDb.saveBoxingWorkouts(finalBoxing);
+          firebaseSync.queueBoxingWorkoutsSync(finalBoxing);
+        }
+        if (rolled.routinesChanged) {
+          await localDb.saveDailyRoutines(rolled.dailyRoutines);
+          firebaseSync.queueDailyRoutinesSync(rolled.dailyRoutines);
+        }
+        if (typeof window !== 'undefined') {
+          try {
+            if (rolled.shouldClearDrafts) {
+              localStorage.removeItem('osama_routine_session_notes');
+              const draftKeysToRemove: string[] = [];
+              for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (
+                  k &&
+                  (k.startsWith('osama_active_workout_draft_') ||
+                    k.startsWith('osama_active_boxing_draft_'))
+                ) {
+                  draftKeysToRemove.push(k);
+                }
+              }
+              draftKeysToRemove.forEach((k) => localStorage.removeItem(k));
+            }
+            localStorage.setItem(NOTES_LAST_FITNESS_DATE_KEY, rolled.nextLastDateKey);
+
+            const savedTab = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as ActiveTab | null;
+            if (savedTab && VALID_TABS.includes(savedTab)) {
+              setActiveTab(savedTab);
+            }
+          } catch {
+            // Ignore localStorage access errors
+          }
+        }
+
         setSettings(savedSettings);
-        setWorkoutSystems(savedWorkouts);
+        setWorkoutSystems(finalWorkouts);
         setMealSystems(savedMeals);
         setWalkingSessions(savedWalks);
         setWorkoutLogs(savedLogs);
-        setBoxingWorkouts(savedBoxingWorkouts);
+        setBoxingWorkouts(finalBoxing);
         setBoxingLogs(savedBoxingLogs);
         setNutritionLogs(savedNutritionLogs);
         setRoutineLogs(savedRoutineLogs);
@@ -134,6 +222,67 @@ export function GymApp() {
       setMounted(true);
     });
   }, []);
+
+  // Live 5:00 AM rollover watcher if app stays open across fitness days
+  useEffect(() => {
+    if (!mounted || typeof window === 'undefined') return;
+
+    const checkRollover = async () => {
+      try {
+        const todayKey = getTodayDateKey();
+        const lastKey = localStorage.getItem(NOTES_LAST_FITNESS_DATE_KEY);
+        if (!lastKey) {
+          localStorage.setItem(NOTES_LAST_FITNESS_DATE_KEY, todayKey);
+          return;
+        }
+        if (lastKey === todayKey) return;
+
+        const curRoutines = await localDb.loadDailyRoutines();
+        const rolled = rolloverTemporaryNotesForNewDay({
+          workoutSystems: workoutSystemsRef.current,
+          boxingWorkouts: boxingWorkoutsRef.current,
+          dailyRoutines: curRoutines,
+          lastDateKey: lastKey,
+          todayDateKey: todayKey,
+        });
+
+        if (rolled.workoutsChanged) {
+          setWorkoutSystems(rolled.workoutSystems);
+          await localDb.saveWorkoutSystems(rolled.workoutSystems);
+          firebaseSync.queueWorkoutSystemsSync(rolled.workoutSystems);
+        }
+        if (rolled.boxingChanged) {
+          setBoxingWorkouts(rolled.boxingWorkouts);
+          await localDb.saveBoxingWorkouts(rolled.boxingWorkouts);
+          firebaseSync.queueBoxingWorkoutsSync(rolled.boxingWorkouts);
+        }
+        if (rolled.routinesChanged) {
+          await localDb.saveDailyRoutines(rolled.dailyRoutines);
+          firebaseSync.queueDailyRoutinesSync(rolled.dailyRoutines);
+          setSyncRevision((prev) => prev + 1);
+        }
+        if (rolled.shouldClearDrafts) {
+          localStorage.removeItem('osama_routine_session_notes');
+        }
+        localStorage.setItem(NOTES_LAST_FITNESS_DATE_KEY, todayKey);
+      } catch (e) {
+        console.warn('Note rollover check skipped:', e);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkRollover();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    const interval = setInterval(() => void checkRollover(), 60000);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      clearInterval(interval);
+    };
+  }, [mounted]);
 
   // Subscribe to cloud sync engine status
   useEffect(() => {

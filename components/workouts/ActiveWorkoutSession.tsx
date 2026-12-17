@@ -78,9 +78,52 @@ export const ActiveWorkoutSession: React.FC<ActiveWorkoutSessionProps> = ({
   const [sessionInstanceId] = useState(() => `sess-${Date.now()}`);
   const [isAddExerciseOpen, setIsAddExerciseOpen] = useState(false);
   const [showSessionCompleteDialog, setShowSessionCompleteDialog] = useState(false);
-  const [sessionNotes, setSessionNotes] = useState('');
-  const [sessionVibe, setSessionVibe] = useState<SessionVibe | undefined>(undefined);
+  const workoutDraftKey = `osama_active_workout_draft_${day.id}`;
+  const [sessionNotes, setSessionNotes] = useState(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(workoutDraftKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { sessionNotes?: string };
+          return parsed.sessionNotes || '';
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    return '';
+  });
+  const [sessionVibe, setSessionVibe] = useState<SessionVibe | undefined>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(workoutDraftKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { sessionVibe?: SessionVibe };
+          return parsed.sessionVibe;
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    return undefined;
+  });
   const [exerciseFilter, setExerciseFilter] = useState<'all' | 'remaining' | 'disabled'>('all');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (!sessionNotes && !sessionVibe) {
+        localStorage.removeItem(workoutDraftKey);
+      } else {
+        localStorage.setItem(
+          workoutDraftKey,
+          JSON.stringify({ sessionNotes, sessionVibe })
+        );
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [workoutDraftKey, sessionNotes, sessionVibe]);
   
   // Start Time & Finish Time tracking
   const [workoutStartTime, setWorkoutStartTime] = useState<string>(() => {
@@ -253,6 +296,7 @@ export const ActiveWorkoutSession: React.FC<ActiveWorkoutSessionProps> = ({
     if (typeof window !== 'undefined') {
       localStorage.removeItem('osama_active_workout_start_time');
       localStorage.removeItem('osama_active_workout_start_day_id');
+      localStorage.removeItem(workoutDraftKey);
     }
 
     onSaveSession(log);

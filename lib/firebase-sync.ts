@@ -45,6 +45,12 @@ import {
   localDb,
 } from './storage';
 import { getTodayDateKey } from './export-ai';
+import {
+  REMOVED_BOXING_TEMPLATE_ID,
+  REMOVED_SAMPLE_BOXING_LOG_ID,
+  SPEED_BOXING_WORKOUT_ID,
+  reconcileBoxingLogsCleanup,
+} from './boxing-helpers';
 import type {
   AppSettings,
   BoxingWorkout,
@@ -1408,6 +1414,36 @@ class CloudSyncEngine {
               }
             }
           }
+          if (refreshed.snapshot.boxingWorkouts) {
+            const boxingRes = localDb.ensureTwoBoxingSessions(
+              refreshed.snapshot.boxingWorkouts,
+              `osama_reconciled_boxing_cloud_v2_${uid}`
+            );
+            if (boxingRes.migrated) {
+              refreshed.snapshot.boxingWorkouts = boxingRes.workouts;
+              if (boxingRes.removedPartnerTemplate) {
+                await this.removeDoc(uid, 'boxingWorkouts', REMOVED_BOXING_TEMPLATE_ID);
+              }
+              const speedWorkout = boxingRes.workouts.find(
+                (w) => w.id === SPEED_BOXING_WORKOUT_ID
+              );
+              if (speedWorkout && boxingRes.seededSpeed) {
+                await this.upsertDoc(
+                  uid,
+                  'boxingWorkouts',
+                  speedWorkout.id,
+                  speedWorkout as unknown as Record<string, unknown>
+                );
+              }
+            }
+          }
+          if (refreshed.snapshot.boxingLogs) {
+            const logCleanup = reconcileBoxingLogsCleanup(refreshed.snapshot.boxingLogs);
+            if (logCleanup.changed) {
+              refreshed.snapshot.boxingLogs = logCleanup.logs;
+              await this.removeDoc(uid, 'boxingLogs', REMOVED_SAMPLE_BOXING_LOG_ID);
+            }
+          }
           await this.persistSnapshotToLocal(refreshed.snapshot);
         }
         const nowIso = new Date().toISOString();
@@ -1445,6 +1481,36 @@ class CloudSyncEngine {
                 this.toWorkoutSystemPayload(lowSystem)
               );
             }
+          }
+        }
+        if (cloudSnapshot.boxingWorkouts) {
+          const boxingRes = localDb.ensureTwoBoxingSessions(
+            cloudSnapshot.boxingWorkouts,
+            `osama_reconciled_boxing_cloud_v2_${uid}`
+          );
+          if (boxingRes.migrated) {
+            cloudSnapshot.boxingWorkouts = boxingRes.workouts;
+            if (boxingRes.removedPartnerTemplate) {
+              await this.removeDoc(uid, 'boxingWorkouts', REMOVED_BOXING_TEMPLATE_ID);
+            }
+            const speedWorkout = boxingRes.workouts.find(
+              (w) => w.id === SPEED_BOXING_WORKOUT_ID
+            );
+            if (speedWorkout && boxingRes.seededSpeed) {
+              await this.upsertDoc(
+                uid,
+                'boxingWorkouts',
+                speedWorkout.id,
+                speedWorkout as unknown as Record<string, unknown>
+              );
+            }
+          }
+        }
+        if (cloudSnapshot.boxingLogs) {
+          const logCleanup = reconcileBoxingLogsCleanup(cloudSnapshot.boxingLogs);
+          if (logCleanup.changed) {
+            cloudSnapshot.boxingLogs = logCleanup.logs;
+            await this.removeDoc(uid, 'boxingLogs', REMOVED_SAMPLE_BOXING_LOG_ID);
           }
         }
         await this.persistSnapshotToLocal(cloudSnapshot);

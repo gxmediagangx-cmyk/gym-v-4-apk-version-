@@ -684,7 +684,7 @@ export const RoutineMovementCard: React.FC<RoutineMovementCardProps> = ({
               <span>+ Add Today&apos;s Exercise Note</span>
             </span>
             <span className="text-[10px] font-mono text-zinc-400 bg-black/40 border border-white/5 px-2 py-0.5 rounded-md">
-              Resets after save
+              Resets daily
             </span>
           </button>
         </div>
@@ -709,7 +709,7 @@ export const RoutineMovementCard: React.FC<RoutineMovementCardProps> = ({
                   Today&apos;s Exercise Note
                 </span>
                 <span className="text-[9px] font-bold text-sky-300 bg-sky-950/90 border border-sky-500/30 px-1 py-0.2 rounded">
-                  Resets after save
+                  Resets daily
                 </span>
               </div>
               <p className="leading-snug break-words text-zinc-200 font-medium">
@@ -749,6 +749,12 @@ export const RoutineMovementCard: React.FC<RoutineMovementCardProps> = ({
           <textarea
             value={notesText}
             onChange={(e) => setNotesText(e.target.value)}
+            onBlur={() => {
+              const trimmed = notesText.trim();
+              if (trimmed !== (item.notes || '')) {
+                onUpdateItem({ ...item, notes: trimmed || undefined });
+              }
+            }}
             placeholder="e.g. Felt great depth in hips, hamstrings felt loose, good breathing pace..."
             className="w-full rounded-lg border border-sky-500/20 bg-zinc-950 p-2.5 text-xs sm:text-sm text-white placeholder-zinc-500 focus:border-sky-400 focus:outline-none"
             rows={2}
@@ -809,7 +815,7 @@ export const RoutineMovementCard: React.FC<RoutineMovementCardProps> = ({
               TAP TO EDIT
             </span>
           </div>
-          <div className="font-mono text-lg sm:text-xl font-black text-amber-200 tracking-wide leading-relaxed break-words drop-shadow-sm">
+          <div className="font-mono text-lg sm:text-xl font-black text-amber-200 tracking-wide leading-relaxed break-words whitespace-pre-line drop-shadow-sm">
             {displayedCue}
           </div>
         </div>

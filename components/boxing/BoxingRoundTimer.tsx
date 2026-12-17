@@ -14,15 +14,46 @@ import {
   Check,
   Timer,
   Flame,
+  X,
+  EyeOff,
 } from 'lucide-react';
 import { soundManager } from '@/lib/sound';
+import {
+  computePhaseEndTimestamp,
+  computeRemainingSecondsFromEnd,
+  detectWorkAudioCue,
+} from '@/lib/boxing-helpers';
 import { useMounted } from '@/hooks/use-mounted';
+
+const BOXING_TIMER_STORAGE_KEY = 'osama_boxing_timer_state_v1';
+
+interface PersistedBoxingTimerState {
+  roundDuration: number;
+  restDuration: number;
+  totalRounds: number;
+  currentRound: number;
+  phase: 'work' | 'rest' | 'done';
+  secondsLeft: number;
+  endTimestamp: number | null;
+  isRunning: boolean;
+  isMinimized: boolean;
+  isHidden?: boolean;
+  activeDrillId?: string;
+  activeLabel: string;
+  activeCombo?: string;
+  activeRoundCombos?: Record<number, string>;
+  activeRoundDurations?: Record<number, number>;
+  activeRoundRests?: Record<number, number>;
+}
 
 export interface ActiveBoxingTimerConfig {
   id: string;
   drillId?: string;
   drillName: string;
   comboOrCues?: string;
+  roundCombos?: Record<number, string>;
+  roundDurations?: Record<number, number>;
+  roundRests?: Record<number, number>;
   totalRounds: number;
   startRound: number;
   roundSeconds: number;
@@ -93,28 +124,144 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
   const [currentRound, setCurrentRound] = useState(1);
   const [phase, setPhase] = useState<'work' | 'rest' | 'done'>('work');
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const [endTimestamp, setEndTimestamp] = useState<number | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [isMinimized, setIsMinimized] = useState(true);
+  const [isHidden, setIsHidden] = useState(false);
+  const [hydratedFromStorage, setHydratedFromStorage] = useState(false);
   const [activeDrillId, setActiveDrillId] = useState<string | undefined>(undefined);
   const [activeLabel, setActiveLabel] = useState<string>('Boxing Round Timer');
   const [activeCombo, setActiveCombo] = useState<string | undefined>(undefined);
+  const [activeRoundCombos, setActiveRoundCombos] = useState<Record<number, string>>({});
+  const [activeRoundDurations, setActiveRoundDurations] = useState<Record<number, number>>({});
+  const [activeRoundRests, setActiveRoundRests] = useState<Record<number, number>>({});
   const [prevConfigId, setPrevConfigId] = useState<string | null>(null);
   const [prevForceOpen, setPrevForceOpen] = useState<number | undefined>(undefined);
   const [prevCmdId, setPrevCmdId] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState(false);
 
-  // Keep latest values & callbacks in refs so the 1-second countdown interval is NEVER reset by parent re-renders
+  // Restore active/paused boxing timer seamlessly across offline mobile refreshes
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(BOXING_TIMER_STORAGE_KEY);
+        if (raw) {
+          const saved = JSON.parse(raw) as Partial<PersistedBoxingTimerState>;
+          if (typeof saved.roundDuration === 'number') setRoundDuration(saved.roundDuration);
+          if (typeof saved.restDuration === 'number') setRestDuration(saved.restDuration);
+          if (typeof saved.totalRounds === 'number') setTotalRounds(saved.totalRounds);
+          if (typeof saved.currentRound === 'number') setCurrentRound(saved.currentRound);
+          if (typeof saved.isMinimized === 'boolean') setIsMinimized(saved.isMinimized);
+          if (typeof saved.isHidden === 'boolean') setIsHidden(saved.isHidden);
+          if (typeof saved.activeDrillId === 'string') setActiveDrillId(saved.activeDrillId);
+          if (typeof saved.activeLabel === 'string') setActiveLabel(saved.activeLabel);
+          if (typeof saved.activeCombo === 'string') setActiveCombo(saved.activeCombo);
+          if (saved.activeRoundCombos) setActiveRoundCombos(saved.activeRoundCombos);
+          if (saved.activeRoundDurations) setActiveRoundDurations(saved.activeRoundDurations);
+          if (saved.activeRoundRests) setActiveRoundRests(saved.activeRoundRests);
+
+          const savedPhase = saved.phase || 'work';
+          if (saved.isRunning && typeof saved.endTimestamp === 'number') {
+            const remaining = computeRemainingSecondsFromEnd(saved.endTimestamp);
+            if (remaining > 0) {
+              setPhase(savedPhase);
+              setSecondsLeft(remaining);
+              setEndTimestamp(saved.endTimestamp);
+              setIsRunning(true);
+            } else {
+              // Phase expired while app was closed: advance cleanly without losing state
+              const savedRound = saved.currentRound ?? 1;
+              const savedTotal = saved.totalRounds ?? 3;
+              const savedRest = saved.activeRoundRests?.[savedRound] ?? saved.restDuration ?? 60;
+              if (savedPhase === 'work' && savedRound < savedTotal) {
+                setPhase('rest');
+                setSecondsLeft(savedRest);
+                setEndTimestamp(null);
+                setIsRunning(false);
+              } else {
+                setPhase('done');
+                setSecondsLeft(0);
+                setEndTimestamp(null);
+                setIsRunning(false);
+              }
+            }
+          } else {
+            setPhase(savedPhase);
+            if (typeof saved.secondsLeft === 'number') setSecondsLeft(saved.secondsLeft);
+            setEndTimestamp(null);
+            setIsRunning(false);
+          }
+        }
+      } catch {
+        // Ignore storage restore errors
+      } finally {
+        setHydratedFromStorage(true);
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  // Persist boxing timer changes so refresh never drops running round/rest countdown
+  useEffect(() => {
+    if (!hydratedFromStorage || typeof window === 'undefined') return;
+    try {
+      const snapshot: PersistedBoxingTimerState = {
+        roundDuration,
+        restDuration,
+        totalRounds,
+        currentRound,
+        phase,
+        secondsLeft,
+        endTimestamp,
+        isRunning,
+        isMinimized,
+        isHidden,
+        activeDrillId,
+        activeLabel,
+        activeCombo,
+        activeRoundCombos,
+        activeRoundDurations,
+        activeRoundRests,
+      };
+      localStorage.setItem(BOXING_TIMER_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [
+    hydratedFromStorage,
+    roundDuration,
+    restDuration,
+    totalRounds,
+    currentRound,
+    phase,
+    secondsLeft,
+    endTimestamp,
+    isRunning,
+    isMinimized,
+    isHidden,
+    activeDrillId,
+    activeLabel,
+    activeCombo,
+    activeRoundCombos,
+    activeRoundDurations,
+    activeRoundRests,
+  ]);
+
+  // Keep latest values & callbacks in refs so the interval is NEVER reset by parent re-renders
   const onRoundCompleteRef = React.useRef(onRoundComplete);
   const onStateChangeRef = React.useRef(onStateChange);
   const stateRef = React.useRef({
     phase,
     currentRound,
     totalRounds,
+    secondsLeft,
     roundDuration,
     restDuration,
     soundEnabled,
     audioCuesEnabled,
     activeDrillId,
+    roundDurations: activeRoundDurations,
+    roundRests: activeRoundRests,
   });
 
   useEffect(() => {
@@ -130,21 +277,27 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
       phase,
       currentRound,
       totalRounds,
+      secondsLeft,
       roundDuration,
       restDuration,
       soundEnabled,
       audioCuesEnabled,
       activeDrillId,
+      roundDurations: activeRoundDurations,
+      roundRests: activeRoundRests,
     };
   }, [
     phase,
     currentRound,
     totalRounds,
+    secondsLeft,
     roundDuration,
     restDuration,
     soundEnabled,
     audioCuesEnabled,
     activeDrillId,
+    activeRoundDurations,
+    activeRoundRests,
   ]);
 
   const prevDefaultRoundSecondsRef = React.useRef(defaultRoundSeconds);
@@ -202,14 +355,19 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
       setActiveDrillId(activeConfig.drillId);
       setActiveLabel(activeConfig.drillName);
       setActiveCombo(activeConfig.comboOrCues);
+      setActiveRoundCombos(activeConfig.roundCombos || {});
+      setActiveRoundDurations(activeConfig.roundDurations || {});
+      setActiveRoundRests(activeConfig.roundRests || {});
       setTotalRounds(activeConfig.totalRounds);
       setCurrentRound(activeConfig.startRound);
       setRoundDuration(activeConfig.roundSeconds);
       setRestDuration(activeConfig.restSeconds);
       setPhase(startPhase);
       setSecondsLeft(initialSecs);
+      setEndTimestamp(computePhaseEndTimestamp(initialSecs));
       setIsRunning(true);
-      // Keep minimized if launched from a drill card (since the drill card shows the inline live clock + bottom bar shows HUD)
+      setIsHidden(false);
+      // Keep minimized if launched from a drill card (drill card shows inline clock + compact pill shows HUD)
       setIsMinimized(true);
 
       if (soundEnabled) {
@@ -228,10 +386,12 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
     if (forceOpenTrigger && forceOpenTrigger !== prevForceOpen) {
       const t = setTimeout(() => {
         setPrevForceOpen(forceOpenTrigger);
+        setIsHidden(false);
         setIsMinimized(false);
         if (!isRunning && secondsLeft === 0) {
           setPhase('work');
           setSecondsLeft(roundDuration || 180);
+          setEndTimestamp(null);
         }
       }, 0);
       return () => clearTimeout(t);
@@ -259,19 +419,31 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
       setPrevCmdId(externalCommand.id);
       const st = stateRef.current;
       if (externalCommand.action === 'togglePlay') {
-        setIsRunning((r) => !r);
+        setIsRunning((prev) => {
+          const nextRunning = !prev;
+          setEndTimestamp(
+            nextRunning ? computePhaseEndTimestamp(st.secondsLeft) : null
+          );
+          return nextRunning;
+        });
         soundManager.playClickPop();
       } else if (externalCommand.action === 'adjustSeconds') {
         const delta = externalCommand.delta || 0;
-        setSecondsLeft((s) => Math.max(5, s + delta));
+        const nextSecs = Math.max(5, st.secondsLeft + delta);
+        setSecondsLeft(nextSecs);
+        setEndTimestamp((prevEnd) =>
+          prevEnd !== null ? computePhaseEndTimestamp(nextSecs) : null
+        );
         soundManager.playClickPop();
       } else if (externalCommand.action === 'stop') {
         setIsRunning(false);
+        setEndTimestamp(null);
         setSecondsLeft(0);
         setActiveDrillId(undefined);
         soundManager.playClickPop();
       } else if (externalCommand.action === 'reset') {
         setIsRunning(false);
+        setEndTimestamp(null);
         setPhase('work');
         setSecondsLeft(st.roundDuration);
         soundManager.playClickPop();
@@ -280,35 +452,48 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
         const nextRest = externalCommand.restSeconds ?? st.restDuration;
         setRoundDuration(nextRound);
         setRestDuration(nextRest);
-        stateRef.current = {
-          ...st,
-          roundDuration: nextRound,
-          restDuration: nextRest,
-        };
         if (externalCommand.changedField === 'restSeconds' && st.phase === 'rest') {
           setSecondsLeft(nextRest);
+          setEndTimestamp((prevEnd) =>
+            prevEnd !== null ? computePhaseEndTimestamp(nextRest) : null
+          );
         } else if (
           externalCommand.changedField === 'roundDurationSeconds' &&
           st.phase === 'work'
         ) {
           setSecondsLeft(nextRound);
+          setEndTimestamp((prevEnd) =>
+            prevEnd !== null ? computePhaseEndTimestamp(nextRound) : null
+          );
         }
       } else if (externalCommand.action === 'skipPhase') {
         soundManager.playClickPop();
         if (st.phase === 'work') {
           onRoundCompleteRef.current?.(st.activeDrillId, st.currentRound);
           if (st.currentRound < st.totalRounds) {
+            const nextRest = st.roundRests[st.currentRound] ?? st.restDuration;
+            setRestDuration(nextRest);
             setPhase('rest');
-            setSecondsLeft(st.restDuration);
+            setSecondsLeft(nextRest);
+            setEndTimestamp((prevEnd) =>
+              prevEnd !== null ? computePhaseEndTimestamp(nextRest) : null
+            );
           } else {
             setPhase('done');
             setSecondsLeft(0);
+            setEndTimestamp(null);
             setIsRunning(false);
           }
         } else if (st.phase === 'rest') {
-          setCurrentRound((r) => Math.min(st.totalRounds, r + 1));
+          const nextRound = Math.min(st.totalRounds, st.currentRound + 1);
+          const nextWork = st.roundDurations[nextRound] ?? st.roundDuration;
+          setCurrentRound(nextRound);
+          setRoundDuration(nextWork);
           setPhase('work');
-          setSecondsLeft(st.roundDuration);
+          setSecondsLeft(nextWork);
+          setEndTimestamp((prevEnd) =>
+            prevEnd !== null ? computePhaseEndTimestamp(nextWork) : null
+          );
           if (st.soundEnabled) {
             soundManager.playBoxingBell();
           }
@@ -318,72 +503,89 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
     return () => clearTimeout(t);
   }, [externalCommand, prevCmdId]);
 
-  const secondsLeftRef = React.useRef(secondsLeft);
+  // Wall-clock countdown engine — stays accurate across phone screen lock & background tabs
   useEffect(() => {
-    secondsLeftRef.current = secondsLeft;
-  }, [secondsLeft]);
+    if (!isRunning || endTimestamp === null) return;
 
-  // Countdown tick engine — executes on timer macrotask callback, completely outside React render
-  useEffect(() => {
-    if (!isRunning) return;
+    const targetMs = endTimestamp;
+    let prevSecs = computeRemainingSecondsFromEnd(targetMs);
+    let completed = false;
 
-    const interval = setInterval(() => {
-      const current = secondsLeftRef.current;
+    const syncCountdown = () => {
+      if (completed) return;
       const st = stateRef.current;
+      const remaining = computeRemainingSecondsFromEnd(targetMs);
 
-      // Halfway & 15-second sprint pulse cues during work rounds (when audio cues enabled)
-      if (st.phase === 'work' && st.soundEnabled && st.audioCuesEnabled) {
-        const halfwayTick = Math.floor(st.roundDuration / 2) + 1;
-        if (st.roundDuration >= 60 && current === halfwayTick) {
-          soundManager.playBoxingCueTone('halfway');
-        } else if (st.roundDuration >= 45 && current === 16) {
-          soundManager.playBoxingCueTone('sprint');
-        }
-      }
+      const cue = detectWorkAudioCue({
+        prevSeconds: prevSecs,
+        nextSeconds: remaining,
+        roundDuration: st.roundDuration,
+        phase: st.phase,
+        soundEnabled: st.soundEnabled,
+        audioCuesEnabled: st.audioCuesEnabled,
+      });
 
-      // 10-second clapper warning during work round
-      if (st.phase === 'work' && current === 11 && st.soundEnabled) {
+      if (cue === 'halfway') {
+        soundManager.playBoxingCueTone('halfway');
+      } else if (cue === 'sprint') {
+        soundManager.playBoxingCueTone('sprint');
+      } else if (cue === 'clapper') {
         soundManager.playTenSecondClapper();
       }
 
-      if (current <= 1) {
+      if (remaining <= 0) {
+        completed = true;
         if (st.phase === 'work') {
-          // Work round finished!
           if (st.soundEnabled) {
             soundManager.playBoxingBell();
           }
-          // Safely notify parent component during async macrotask tick
           onRoundCompleteRef.current?.(st.activeDrillId, st.currentRound);
 
           if (st.currentRound < st.totalRounds) {
+            const nextRest = st.roundRests[st.currentRound] ?? st.restDuration;
+            const nextEnd = computePhaseEndTimestamp(nextRest);
+            setRestDuration(nextRest);
             setPhase('rest');
-            setSecondsLeft(st.restDuration);
-            secondsLeftRef.current = st.restDuration;
+            setSecondsLeft(nextRest);
+            setEndTimestamp(nextEnd);
           } else {
             setPhase('done');
             setIsRunning(false);
             setSecondsLeft(0);
-            secondsLeftRef.current = 0;
+            setEndTimestamp(null);
           }
         } else if (st.phase === 'rest') {
-          // Rest finished -> Start next work round!
           if (st.soundEnabled) {
             soundManager.playBoxingBell();
           }
-          setCurrentRound((r) => r + 1);
+          const nextRound = st.currentRound + 1;
+          const nextWork = st.roundDurations[nextRound] ?? st.roundDuration;
+          const nextEnd = computePhaseEndTimestamp(nextWork);
+          setCurrentRound(nextRound);
+          setRoundDuration(nextWork);
           setPhase('work');
-          setSecondsLeft(st.roundDuration);
-          secondsLeftRef.current = st.roundDuration;
+          setSecondsLeft(nextWork);
+          setEndTimestamp(nextEnd);
         }
-      } else {
-        const next = current - 1;
-        secondsLeftRef.current = next;
-        setSecondsLeft(next);
+      } else if (remaining !== prevSecs) {
+        prevSecs = remaining;
+        setSecondsLeft(remaining);
       }
-    }, 1000);
+    };
 
-    return () => clearInterval(interval);
-  }, [isRunning]);
+    const interval = setInterval(syncCountdown, 250);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncCountdown();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isRunning, endTimestamp]);
 
   const formatTime = (secs: number) => {
     const m = Math.floor(secs / 60);
@@ -396,6 +598,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
     setRoundDuration(valid);
     setPhase('work');
     setSecondsLeft(valid);
+    setEndTimestamp(computePhaseEndTimestamp(valid));
     setIsRunning(true);
     onSaveDefaults?.(valid, restDuration);
     soundManager.playClickPop();
@@ -406,6 +609,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
     setRestDuration(valid);
     setPhase('rest');
     setSecondsLeft(valid);
+    setEndTimestamp(computePhaseEndTimestamp(valid));
     setIsRunning(true);
     onSaveDefaults?.(roundDuration, valid);
     soundManager.playClickPop();
@@ -413,9 +617,12 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
 
   const handleTogglePlay = () => {
     if (phase === 'done' || secondsLeft === 0) {
+      const startSecs = activeRoundDurations[1] ?? roundDuration;
       setCurrentRound(1);
+      setRoundDuration(startSecs);
       setPhase('work');
-      setSecondsLeft(roundDuration);
+      setSecondsLeft(startSecs);
+      setEndTimestamp(computePhaseEndTimestamp(startSecs));
       setIsRunning(true);
       if (soundEnabled) soundManager.playBoxingBell();
       return;
@@ -426,14 +633,19 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
     } else {
       soundManager.playClickPop();
     }
-    setIsRunning(!isRunning);
+    const nextRunning = !isRunning;
+    setEndTimestamp(nextRunning ? computePhaseEndTimestamp(secondsLeft) : null);
+    setIsRunning(nextRunning);
   };
 
   const handleReset = () => {
+    const resetSecs = activeRoundDurations[1] ?? roundDuration;
     setIsRunning(false);
+    setEndTimestamp(null);
     setPhase('work');
     setCurrentRound(1);
-    setSecondsLeft(roundDuration);
+    setRoundDuration(resetSecs);
+    setSecondsLeft(resetSecs);
     soundManager.playClickPop();
   };
 
@@ -442,17 +654,25 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
     if (phase === 'work') {
       onRoundComplete?.(activeDrillId, currentRound);
       if (currentRound < totalRounds) {
+        const nextRest = activeRoundRests[currentRound] ?? restDuration;
+        setRestDuration(nextRest);
         setPhase('rest');
-        setSecondsLeft(restDuration);
+        setSecondsLeft(nextRest);
+        setEndTimestamp(isRunning ? computePhaseEndTimestamp(nextRest) : null);
       } else {
         setPhase('done');
         setSecondsLeft(0);
+        setEndTimestamp(null);
         setIsRunning(false);
       }
     } else if (phase === 'rest') {
-      setCurrentRound((r) => Math.min(totalRounds, r + 1));
+      const nextRound = Math.min(totalRounds, currentRound + 1);
+      const nextWork = activeRoundDurations[nextRound] ?? roundDuration;
+      setCurrentRound(nextRound);
+      setRoundDuration(nextWork);
       setPhase('work');
-      setSecondsLeft(roundDuration);
+      setSecondsLeft(nextWork);
+      setEndTimestamp(isRunning ? computePhaseEndTimestamp(nextWork) : null);
       if (isRunning && soundEnabled) {
         soundManager.playBoxingBell();
       }
@@ -463,9 +683,11 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
     onSaveDefaults?.(roundDuration, restDuration);
     if (phase === 'rest') {
       setSecondsLeft(restDuration);
+      setEndTimestamp(isRunning ? computePhaseEndTimestamp(restDuration) : null);
     } else {
       setPhase('work');
       setSecondsLeft(roundDuration);
+      setEndTimestamp(isRunning ? computePhaseEndTimestamp(roundDuration) : null);
     }
     setSavedBanner(true);
     soundManager.playClickPop();
@@ -474,8 +696,8 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
 
   if (!mounted) return null;
 
-  // Hide completely when idle & minimized so it never covers text or clutters the screen
-  if (isMinimized && !isRunning && secondsLeft === 0) {
+  // Hide completely when idle & minimized or when explicitly dismissed via Hide
+  if (isMinimized && (isHidden || (!isRunning && secondsLeft === 0))) {
     return null;
   }
 
@@ -486,85 +708,69 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
 
   if (isMinimized) {
     return (
-      <div className="fixed bottom-[82px] left-1/2 z-40 w-full max-w-lg -translate-x-1/2 px-3.5 sm:px-6 pointer-events-none">
-        {/* Sleek Docked Fight Clock Bar (Only shown when active/paused so you can see the clock from anywhere on screen) */}
-        <div
-          className={`pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.85)] backdrop-blur-2xl transition-all ${
-            isFinalTenSeconds
-              ? 'border-amber-400 bg-[#1a1310]/95 text-amber-200'
-              : phase === 'rest'
-              ? 'border-emerald-500/60 bg-[#101815]/95 text-emerald-200'
-              : 'border-[#d4b26f]/60 bg-[#14141d]/95 text-white'
-          }`}
-        >
+      <div className="fixed bottom-[calc(82px+env(safe-area-inset-bottom))] left-0 right-0 z-40 pointer-events-none">
+        <div className="mx-auto flex max-w-[430px] items-center justify-end gap-1.5 px-3.5">
           <button
             type="button"
-            onClick={() => setIsMinimized(false)}
-            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+            onClick={() => {
+              setIsMinimized(false);
+              setIsHidden(false);
+            }}
+            className={`pointer-events-auto flex min-h-[46px] items-center gap-2 rounded-full border px-4 py-2.5 shadow-2xl backdrop-blur-2xl transition-all active:scale-95 touch-manipulation cursor-pointer ${
+              isFinalTenSeconds
+                ? 'border-amber-400 bg-amber-500/20 text-amber-200 animate-pulse ring-2 ring-amber-400/30'
+                : phase === 'rest'
+                ? 'border-emerald-400/60 bg-[#101815]/95 text-emerald-200 ring-1 ring-emerald-500/25'
+                : 'border-[#d4b26f]/50 bg-[#14141a]/95 text-white ring-1 ring-[#d4b26f]/20'
+            }`}
+            title="Open boxing timer console"
           >
-            <div
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                isFinalTenSeconds
-                  ? 'bg-amber-500 text-black animate-pulse'
-                  : phase === 'rest'
-                  ? 'bg-emerald-500 text-black'
-                  : 'bg-[#d4b26f] text-black'
-              }`}
-            >
-              <Bell className="w-4 h-4 stroke-[2.5]" />
-            </div>
-
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`rounded px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${
-                    phase === 'rest'
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-[#d4b26f]/20 text-[#eed891]'
-                  }`}
-                >
-                  {phase === 'rest' ? `REST` : `R${currentRound}/${totalRounds}`}
+            <div className="relative flex items-center justify-center">
+              <Timer
+                className={`w-4 h-4 ${
+                  isFinalTenSeconds
+                    ? 'text-amber-300'
+                    : phase === 'rest'
+                    ? 'text-emerald-400'
+                    : 'text-[#d4b26f]'
+                }`}
+              />
+              {isRunning && (
+                <span className="absolute -top-1 -right-1 flex h-2 w-2">
+                  <span
+                    className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                      phase === 'rest' ? 'bg-emerald-400' : 'bg-[#d4b26f]'
+                    }`}
+                  />
+                  <span
+                    className={`relative inline-flex rounded-full h-2 w-2 ${
+                      phase === 'rest' ? 'bg-emerald-400' : 'bg-[#d4b26f]'
+                    }`}
+                  />
                 </span>
-                <span className="truncate text-xs font-bold text-zinc-200">{activeLabel}</span>
-              </div>
-              <div className="font-mono text-lg font-black tracking-tight leading-tight">
-                {formatTime(secondsLeft)}
-              </div>
+              )}
             </div>
+            <span className="font-mono text-xs font-bold tracking-wider">
+              {formatTime(secondsLeft)}
+            </span>
+            <span className="font-mono text-[10px] font-bold text-zinc-400">
+              {phase === 'rest' ? 'REST' : `R${currentRound}/${totalRounds}`}
+            </span>
+            <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
           </button>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleTogglePlay}
-              className={`flex h-9 px-3 items-center justify-center gap-1 rounded-xl text-xs font-black uppercase transition cursor-pointer ${
-                isRunning
-                  ? 'border border-[#d4b26f] bg-[#d4b26f]/20 text-[#eed891]'
-                  : 'bg-[#d4b26f] text-black'
-              }`}
-            >
-              {isRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-              <span>{isRunning ? 'Pause' : 'Start'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSkipPhase}
-              className="flex h-9 px-2.5 items-center justify-center rounded-xl border border-white/10 bg-[#1c1c26] text-xs font-bold text-zinc-200 hover:text-white cursor-pointer"
-              title="Skip to next phase"
-            >
-              <SkipForward className="w-3.5 h-3.5 text-[#d4b26f]" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsMinimized(false)}
-              className="flex h-9 w-8 items-center justify-center rounded-xl border border-white/10 bg-[#1c1c26] text-zinc-300 hover:text-white cursor-pointer"
-              title="Expand timer"
-            >
-              <ChevronUp className="w-4 h-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              soundManager.playClickPop();
+              setIsHidden(true);
+            }}
+            className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#14141a]/95 text-zinc-400 hover:text-white hover:border-white/30 shadow-xl backdrop-blur-2xl active:scale-90 transition touch-manipulation cursor-pointer"
+            title="Hide floating timer pill"
+            aria-label="Hide floating timer pill"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
     );
@@ -627,25 +833,41 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setIsMinimized(true)}
-              className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#1a1a24] px-3 py-1.5 text-xs font-bold text-zinc-300 hover:text-white transition shrink-0 cursor-pointer"
-            >
-              <span>Hide</span>
-              <ChevronDown className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playClickPop();
+                  setIsHidden(true);
+                  setIsMinimized(true);
+                }}
+                className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#1a1a24] px-2.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white active:scale-95 transition cursor-pointer"
+                title="Hide floating pill completely"
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                <span>Hide</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsMinimized(true)}
+                className="flex items-center gap-1 rounded-xl bg-zinc-800 px-2.5 py-1.5 text-xs font-bold text-zinc-200 hover:text-white active:scale-95 transition cursor-pointer"
+                title="Minimize to floating pill"
+              >
+                <span>Pill</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           {/* Active Combo Banner with Large High-Contrast Font for Boxing Training */}
-          {activeCombo && (
+          {(activeRoundCombos[currentRound] || activeCombo) && (
             <div className="rounded-2xl border-2 border-[#d4b26f]/50 bg-black/80 px-4 py-3 text-center shadow-lg">
               <div className="flex items-center justify-center gap-1.5 font-black uppercase text-xs sm:text-sm tracking-wider text-[#eed891] mb-1">
                 <Flame className="w-4 h-4 text-[#d4b26f] fill-current" />
                 <span>Round {currentRound} Focus Combo</span>
               </div>
-              <div className="font-mono text-xl sm:text-2xl md:text-3xl font-black text-amber-200 tracking-wider leading-snug break-words">
-                {activeCombo}
+              <div className="font-mono text-xl sm:text-2xl md:text-3xl font-black text-amber-200 tracking-wider leading-snug break-words whitespace-pre-line">
+                {activeRoundCombos[currentRound] || activeCombo}
               </div>
             </div>
           )}
@@ -655,7 +877,12 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
             <div className="flex items-center justify-center gap-4">
               <button
                 type="button"
-                onClick={() => setSecondsLeft((s) => Math.max(5, s - 15))}
+                onClick={() => {
+                  const next = Math.max(5, secondsLeft - 15);
+                  setSecondsLeft(next);
+                  if (isRunning) setEndTimestamp(computePhaseEndTimestamp(next));
+                  soundManager.playClickPop();
+                }}
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[#17171f] text-zinc-200 hover:text-white active:scale-90 transition cursor-pointer"
                 title="-15 seconds"
               >
@@ -681,7 +908,12 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
 
               <button
                 type="button"
-                onClick={() => setSecondsLeft((s) => s + 15)}
+                onClick={() => {
+                  const next = secondsLeft + 15;
+                  setSecondsLeft(next);
+                  if (isRunning) setEndTimestamp(computePhaseEndTimestamp(next));
+                  soundManager.playClickPop();
+                }}
                 className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[#17171f] text-zinc-200 hover:text-white active:scale-90 transition cursor-pointer"
                 title="+15 seconds"
               >
@@ -741,6 +973,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
               onClick={() => {
                 setPhase('work');
                 setSecondsLeft(roundDuration);
+                setEndTimestamp(isRunning ? computePhaseEndTimestamp(roundDuration) : null);
                 soundManager.playClickPop();
               }}
               className={`flex h-10 items-center justify-center gap-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
@@ -758,6 +991,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
               onClick={() => {
                 setPhase('rest');
                 setSecondsLeft(restDuration);
+                setEndTimestamp(isRunning ? computePhaseEndTimestamp(restDuration) : null);
                 soundManager.playClickPop();
               }}
               className={`flex h-10 items-center justify-center gap-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${

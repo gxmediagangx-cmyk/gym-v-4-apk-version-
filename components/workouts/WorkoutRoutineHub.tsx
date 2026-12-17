@@ -368,7 +368,7 @@ export const WorkoutRoutineHub: React.FC<WorkoutRoutineHubProps> = ({
           </span>
           <span className="text-[10px] font-bold text-zinc-400">
             {currentSystem.id === 'system-aesthetic-4day'
-              ? '3 Core Gym Days • Dual Variations • Friday Boxing'
+              ? '3 Core Gym Days • Dual Variations • 1–2× Boxing'
               : `${currentSystem.days.length} Core Workout Days • ${currentSystem.name}`}
           </span>
         </div>

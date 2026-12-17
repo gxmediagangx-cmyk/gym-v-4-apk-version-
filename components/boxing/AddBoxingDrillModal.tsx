@@ -8,6 +8,7 @@ import {
   BoxingMode,
   BoxingRound,
   BoxingTrackingMode,
+  WeightUnit,
 } from '@/lib/types';
 import { soundManager } from '@/lib/sound';
 
@@ -16,6 +17,7 @@ interface AddBoxingDrillModalProps {
   onClose: () => void;
   onAddDrill: (newDrill: BoxingDrill) => void;
   defaultMode?: BoxingMode;
+  weightUnit?: WeightUnit;
 }
 
 interface DrillTemplate {
@@ -275,6 +277,7 @@ export const AddBoxingDrillModal: React.FC<AddBoxingDrillModalProps> = ({
   onClose,
   onAddDrill,
   defaultMode = 'solo',
+  weightUnit = 'kg',
 }) => {
   const [filterMode, setFilterMode] = useState<'all' | BoxingMode>(defaultMode);
   const [name, setName] = useState('');
@@ -585,7 +588,7 @@ export const AddBoxingDrillModal: React.FC<AddBoxingDrillModalProps> = ({
               {/* Target Weight Input (when weight mode) */}
               {hasWeight && (
                 <div>
-                  <label className="text-[11px] font-bold text-[#eed891]">Weight (kg)</label>
+                  <label className="text-[11px] font-bold text-[#eed891]">Weight ({weightUnit})</label>
                   <input
                     type="number"
                     step="0.5"
@@ -669,7 +672,7 @@ export const AddBoxingDrillModal: React.FC<AddBoxingDrillModalProps> = ({
                         : 'border border-white/10 bg-[#16161f] text-zinc-300 hover:text-white'
                     }`}
                   >
-                    {preset}kg
+                    {preset}{weightUnit}
                   </button>
                 ))}
               </div>

@@ -8,6 +8,7 @@ import {
   WalkingSession,
   WorkoutSystem,
 } from './types';
+import { getBoxingSessionKind } from './boxing-helpers';
 import { calculateSleepDuration } from './utils';
 
 /**
@@ -155,8 +156,10 @@ export function generateGymReportText(params: {
       if (activeDay && plannedActive.length > 0) {
         lines.push(`  Current Routine (${activeDay.title}):`);
         plannedActive.forEach((ex) => {
-          const cue = ex.notes ? ` [Cue: "${ex.notes}"]` : '';
-          lines.push(`  • Planned: ${ex.name} (${ex.targetSets} sets × ${ex.targetReps} reps @ ${ex.defaultWeight}${unit})${cue}`);
+          const cue = ex.cues ? ` [Cue: "${ex.cues}"]` : '';
+          const note = ex.notes ? ` [Today's Note: "${ex.notes}"]` : '';
+          const warn = ex.warning ? ` [⚠️ CAUTION: "${ex.warning}"]` : '';
+          lines.push(`  • Planned: ${ex.name} (${ex.targetSets} sets × ${ex.targetReps} reps @ ${ex.defaultWeight}${unit})${cue}${warn}${note}`);
         });
       }
     }
@@ -169,8 +172,12 @@ export function generateGymReportText(params: {
   lines.push(`-----------------------------------------`);
   if (dayBoxing.length > 0) {
     dayBoxing.forEach((b) => {
+      const kind = getBoxingSessionKind(b);
+      const versionTag =
+        kind === 'speed' ? 'Speed Boxing' : kind === 'default' ? 'Default Boxing' : 'Boxing';
       const modeLabel = b.mode === 'partner' ? 'Partner Session' : 'Solo Session';
-      lines.push(`[DONE] Boxing Training: ${b.workoutName} (${modeLabel} | ${b.durationMinutes} min | ${b.totalRoundsCompleted} rounds)`);
+      const windowStr = b.startTime && b.endTime ? ` | ${b.startTime} → ${b.endTime}` : '';
+      lines.push(`[DONE] ${versionTag}: ${b.workoutName} (${modeLabel}${windowStr} | ${b.durationMinutes} min | ${b.totalRoundsCompleted} rounds)`);
       b.drills.forEach((d) => {
         const comboStr = d.comboOrCues ? ` [Focus/Combo: "${d.comboOrCues}"]` : '';
         const noteStr = d.notes ? ` [Today's Note: "${d.notes}"]` : '';
@@ -679,8 +686,10 @@ export function generateDailyReportText(params: {
       if (activeDay && plannedActive.length > 0) {
         lines.push(`  Planned Routine (${activeDay.title}):`);
         plannedActive.forEach((ex) => {
-          const cue = ex.notes ? ` [Cue: "${ex.notes}"]` : '';
-          lines.push(`  • Planned: ${ex.name} (${ex.targetSets} sets × ${ex.targetReps} reps @ ${ex.defaultWeight}${unit})${cue}`);
+          const cue = ex.cues ? ` [Cue: "${ex.cues}"]` : '';
+          const note = ex.notes ? ` [Today's Note: "${ex.notes}"]` : '';
+          const warn = ex.warning ? ` [⚠️ CAUTION: "${ex.warning}"]` : '';
+          lines.push(`  • Planned: ${ex.name} (${ex.targetSets} sets × ${ex.targetReps} reps @ ${ex.defaultWeight}${unit})${cue}${warn}${note}`);
         });
       }
     }
@@ -690,8 +699,12 @@ export function generateDailyReportText(params: {
 
   if (dayBoxing.length > 0) {
     dayBoxing.forEach((b) => {
+      const kind = getBoxingSessionKind(b);
+      const versionTag =
+        kind === 'speed' ? 'Speed Boxing' : kind === 'default' ? 'Default Boxing' : 'Boxing';
       const modeLabel = b.mode === 'partner' ? 'Partner Session' : 'Solo Session';
-      lines.push(`[DONE] Boxing Training: ${b.workoutName} (${modeLabel} | ${b.durationMinutes} min | ${b.totalRoundsCompleted} rounds)`);
+      const windowStr = b.startTime && b.endTime ? ` | ${b.startTime} → ${b.endTime}` : '';
+      lines.push(`[DONE] ${versionTag}: ${b.workoutName} (${modeLabel}${windowStr} | ${b.durationMinutes} min | ${b.totalRoundsCompleted} rounds)`);
       b.drills.forEach((d) => {
         const comboStr = d.comboOrCues ? ` [Focus/Combo: "${d.comboOrCues}"]` : '';
         const warningStr = d.warning ? ` [⚠️ CAUTION: "${d.warning}"]` : '';
