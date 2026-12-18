@@ -9,6 +9,7 @@ import {
   CompletedNutritionLog,
   CompletedRoutineLog,
   CompletedSessionLog,
+  DailyRoutineItem,
   MealSystem,
   WalkingSession,
   WorkoutSystem,
@@ -49,7 +50,7 @@ import {
 
 import { soundManager } from '@/lib/sound';
 import { APP_THEMES } from '@/lib/themes';
-import { computeActiveMomentumStreak } from '@/lib/training-helpers';
+import { computeActiveMomentumStreak, computeExerciseStreakAnalytics } from '@/lib/training-helpers';
 import { rolloverTemporaryNotesForNewDay } from '@/lib/notes-warnings-helpers';
 import { useFirebaseAuth } from '@/components/auth/FirebaseAuthProvider';
 import { useOnlineStatus } from '@/hooks/use-online';
@@ -65,6 +66,7 @@ export function GymApp() {
   const isOnline = useOnlineStatus();
   const [mounted, setMounted] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('workouts');
+  const [analyticsSubTab, setAnalyticsSubTab] = useState<'overview' | 'streaks'>('overview');
   const [syncRevision, setSyncRevision] = useState(0);
   const [syncState, setSyncState] = useState<CloudSyncState>(() => firebaseSync.getState());
   const [signedOutBannerHidden, setSignedOutBannerHidden] = useState(false);
@@ -78,12 +80,16 @@ export function GymApp() {
   const [mealSystems, setMealSystems] = useState<MealSystem[]>(DEFAULT_MEAL_SYSTEMS);
   const [nutritionLogs, setNutritionLogs] = useState<CompletedNutritionLog[]>(DEFAULT_NUTRITION_LOGS);
   const [routineLogs, setRoutineLogs] = useState<CompletedRoutineLog[]>(DEFAULT_ROUTINE_LOGS);
+  const [liveRoutines, setLiveRoutines] = useState<DailyRoutineItem[]>([]);
+  const [liveHandGripReps, setLiveHandGripReps] = useState<number>(0);
+  const [dailyMetricsRevision, setDailyMetricsRevision] = useState<number>(0);
   const [walkingSessions, setWalkingSessions] = useState<WalkingSession[]>(DEFAULT_WALKING_SESSIONS);
   const [workoutLogs, setWorkoutLogs] = useState<CompletedSessionLog[]>(DEFAULT_WORKOUT_LOGS);
 
   // Rest Timer State
   const [restTrigger, setRestTrigger] = useState<{ id: string; seconds: number } | null>(null);
   const [timerForceOpenTrigger, setTimerForceOpenTrigger] = useState<number>(0);
+  const [boxingTimerForceOpenTrigger, setBoxingTimerForceOpenTrigger] = useState<number>(0);
 
   // Active workout session status (for full-screen mobile workout focus)
   const [isWorkoutActive, setIsWorkoutActive] = useState<boolean>(false);
@@ -122,7 +128,7 @@ export function GymApp() {
         const [
           savedSettings,
           savedWorkouts,
-          savedMeals,
+          savedMealsResult,
           savedWalks,
           savedLogs,
           savedBoxingWorkouts,
@@ -133,7 +139,7 @@ export function GymApp() {
         ] = await Promise.all([
           localDb.loadSettings(),
           localDb.loadWorkoutSystems(),
-          localDb.loadMealSystems(),
+          localDb.loadMealSystemsWithMigrationInfo(),
           localDb.loadWalkingSessions(),
           localDb.loadWorkoutLogs(),
           localDb.loadBoxingWorkouts(),
@@ -142,6 +148,10 @@ export function GymApp() {
           localDb.loadRoutineLogs(),
           localDb.loadDailyRoutines(),
         ]);
+        const savedMeals = savedMealsResult.systems;
+        if (savedMealsResult.migrated) {
+          firebaseSync.queueMealSystemsSync(savedMeals);
+        }
 
         const todayKey = getTodayDateKey();
         const lastDateKey =
@@ -202,6 +212,9 @@ export function GymApp() {
           }
         }
 
+        const todayKeyForGrip = getTodayDateKey();
+        const initialGripReps = await localDb.loadHandGripReps(todayKeyForGrip);
+
         setSettings(savedSettings);
         setWorkoutSystems(finalWorkouts);
         setMealSystems(savedMeals);
@@ -211,6 +224,8 @@ export function GymApp() {
         setBoxingLogs(savedBoxingLogs);
         setNutritionLogs(savedNutritionLogs);
         setRoutineLogs(savedRoutineLogs);
+        setLiveRoutines(rolled.dailyRoutines);
+        setLiveHandGripReps(initialGripReps);
 
         // Request browser persistent storage lock to protect against phone storage cleaners
         localDb.requestPersistentStorage();
@@ -509,7 +524,11 @@ export function GymApp() {
 
   const handleOpenTimer = () => {
     if (settings.restTimerEnabled === false) return;
-    setTimerForceOpenTrigger(Date.now());
+    if (activeTab === 'boxing') {
+      setBoxingTimerForceOpenTrigger(Date.now());
+    } else {
+      setTimerForceOpenTrigger(Date.now());
+    }
   };
 
   const isTimerEnabled = settings.restTimerEnabled !== false;
@@ -539,6 +558,15 @@ export function GymApp() {
         walkingSessions,
       }),
     [workoutLogs, boxingLogs, nutritionLogs, routineLogs, walkingSessions]
+  );
+
+  const exerciseAnalytics = useMemo(
+    () =>
+      computeExerciseStreakAnalytics({
+        workoutLogs,
+        boxingLogs,
+      }),
+    [workoutLogs, boxingLogs]
   );
 
   if (!mounted) {
@@ -571,6 +599,14 @@ export function GymApp() {
         onOpenTimer={isTimerEnabled ? handleOpenTimer : undefined}
         streakDays={momentum.streakDays}
         activeDaysLast7={momentum.activeDaysLast7}
+        exerciseResetTriggered={exerciseAnalytics.wasResetByInactivity}
+        exerciseStreakWeeks={exerciseAnalytics.currentStreakWeeks}
+        exerciseStreakSessions={exerciseAnalytics.currentStreakSessions}
+        onOpenStreaks={() => {
+          setAnalyticsSubTab('streaks');
+          setActiveTab('history');
+          if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
         currentThemeId={settings.themeId || 'gold'}
         onSelectTheme={(themeId) =>
           handleUpdateSettings({ ...settings, themeId })
@@ -715,6 +751,7 @@ export function GymApp() {
             onDeleteBoxingLog={handleDeleteBoxingLog}
             onUpdateSettings={handleUpdateSettings}
             onActiveSessionChange={setIsBoxingActive}
+            timerForceOpenTrigger={boxingTimerForceOpenTrigger}
           />
         </div>
 
@@ -726,6 +763,10 @@ export function GymApp() {
             routineLogs={routineLogs}
             onSaveRoutineLog={handleSaveRoutineLog}
             onDeleteRoutineLog={handleDeleteRoutineLog}
+            onLiveStateChange={(nextRoutines, nextGrip) => {
+              setLiveRoutines(nextRoutines);
+              setLiveHandGripReps(nextGrip);
+            }}
             syncRevision={syncRevision}
           />
         </div>
@@ -740,6 +781,7 @@ export function GymApp() {
             onUpdateWalkingSessions={handleUpdateWalkingSessions}
             onSaveNutritionLog={handleSaveNutritionLog}
             onDeleteNutritionLog={handleDeleteNutritionLog}
+            onDailyMetricsChange={() => setDailyMetricsRevision((prev) => prev + 1)}
             syncRevision={syncRevision}
           />
         </div>
@@ -750,10 +792,15 @@ export function GymApp() {
             boxingLogs={boxingLogs}
             nutritionLogs={nutritionLogs}
             routineLogs={routineLogs}
+            routines={liveRoutines}
+            handGripReps={liveHandGripReps}
+            dailyMetricsRevision={dailyMetricsRevision}
             mealSystems={mealSystems}
             workoutSystems={workoutSystems}
             walkingSessions={walkingSessions}
             settings={settings}
+            activeSubTab={analyticsSubTab}
+            onSubTabChange={setAnalyticsSubTab}
             onDeleteLog={handleDeleteLog}
             onDeleteBoxingLog={handleDeleteBoxingLog}
             onDeleteNutritionLog={handleDeleteNutritionLog}
@@ -883,6 +930,7 @@ export function GymApp() {
                   const text = generateNutritionReportText({
                     dateKey: getTodayDateKey(),
                     userName: settings.userName,
+                    unit: settings.weightUnit,
                     nutritionLogs,
                     currentMealSystem: currentMealSys,
                     walkingSessions,
@@ -914,13 +962,12 @@ export function GymApp() {
                 type="button"
                 onClick={async () => {
                   const today = getTodayDateKey();
-                  const curRoutines = await localDb.loadDailyRoutines();
-                  const curGrip = await localDb.loadHandGripReps(today);
                   const text = generateRoutinesReportText({
                     dateKey: today,
                     userName: settings.userName,
-                    routines: curRoutines,
-                    handGripReps: curGrip,
+                    routines: liveRoutines,
+                    handGripReps: liveHandGripReps,
+                    routineLogs,
                   });
                   const success = await copyTextToClipboard(text);
                   if (success) {
@@ -951,8 +998,6 @@ export function GymApp() {
                   const today = getTodayDateKey();
                   const currentMealSys =
                     mealSystems.find((s) => s.isCurrent) || mealSystems[0] || null;
-                  const curRoutines = await localDb.loadDailyRoutines();
-                  const curGrip = await localDb.loadHandGripReps(today);
                   const text = generateDailyReportText({
                     dateKey: today,
                     userName: settings.userName,
@@ -963,8 +1008,9 @@ export function GymApp() {
                     currentMealSystem: currentMealSys,
                     workoutSystems,
                     walkingSessions,
-                    routines: curRoutines,
-                    handGripReps: curGrip,
+                    routines: liveRoutines,
+                    handGripReps: liveHandGripReps,
+                    routineLogs,
                   });
                   const success = await copyTextToClipboard(text);
                   if (success) {
@@ -1000,7 +1046,10 @@ export function GymApp() {
                     nutritionLogs,
                     currentMealSys,
                     workoutSystems,
-                    routineLogs
+                    routineLogs,
+                    walkingSessions,
+                    liveRoutines,
+                    liveHandGripReps
                   );
                   soundManager.playClickPop();
                 }}

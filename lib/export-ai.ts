@@ -1,4 +1,4 @@
-import {
+import type {
   CompletedBoxingLog,
   CompletedNutritionLog,
   CompletedRoutineLog,
@@ -7,43 +7,73 @@ import {
   MealSystem,
   WalkingSession,
   WorkoutSystem,
-} from './types';
-import { getBoxingSessionKind } from './boxing-helpers';
-import { calculateSleepDuration } from './utils';
+} from './types.ts';
+import { getBoxingSessionKind } from './boxing-helpers.ts';
+import { calculateSleepDuration, formatTimeTo12h } from './utils.ts';
+
+const NUTRITION_TIMEZONE = 'Africa/Cairo';
+
+function toCairoNutritionDateKey(date: Date): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: NUTRITION_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+
+    const year = parseInt(parts.find((p) => p.type === 'year')?.value || '', 10);
+    const month = parseInt(parts.find((p) => p.type === 'month')?.value || '', 10);
+    const day = parseInt(parts.find((p) => p.type === 'day')?.value || '', 10);
+    const rawHour = parseInt(parts.find((p) => p.type === 'hour')?.value || '', 10);
+    const hour = rawHour === 24 ? 0 : rawHour;
+
+    if (!isNaN(year) && !isNaN(month) && !isNaN(day) && !isNaN(hour)) {
+      const shifted = new Date(Date.UTC(year, month - 1, day));
+      if (hour < 5) {
+        shifted.setUTCDate(shifted.getUTCDate() - 1);
+      }
+      const sy = shifted.getUTCFullYear();
+      const sm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+      const sd = String(shifted.getUTCDate()).padStart(2, '0');
+      return `${sy}-${sm}-${sd}`;
+    }
+  } catch {
+    // Fallback to device local clock if Intl timeZone is unavailable
+  }
+
+  const local = new Date(date.getTime());
+  if (local.getHours() < 5) {
+    local.setDate(local.getDate() - 1);
+  }
+  const year = local.getFullYear();
+  const month = String(local.getMonth() + 1).padStart(2, '0');
+  const day = String(local.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 /**
- * Converts a date or ISO string to the local fitness date key (YYYY-MM-DD).
- * Fitness day rollover happens at 5:00 AM every morning.
- * Hours from 00:00 to 04:59 are assigned to the previous calendar day cycle.
+ * Converts a date or ISO string to the nutrition/fitness date key (YYYY-MM-DD).
+ * Day rollover happens at 5:00 AM in Africa/Cairo.
+ * Hours from 00:00 to 04:59 belong to the previous nutrition day.
  */
 export function toLocalDateKey(isoOrDate: string): string {
   if (!isoOrDate) return getTodayDateKey();
   if (/^\d{4}-\d{2}-\d{2}$/.test(isoOrDate)) return isoOrDate;
   const d = new Date(isoOrDate);
   if (isNaN(d.getTime())) return isoOrDate.slice(0, 10);
-  if (d.getHours() < 5) {
-    d.setDate(d.getDate() - 1);
-  }
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return toCairoNutritionDateKey(d);
 }
 
 /**
- * Returns today's active fitness date key (YYYY-MM-DD).
- * The fitness day starts at 5:00 AM.
- * Workouts, meals, and logs recorded between 00:00 and 04:59 belong to yesterday's cycle.
+ * Returns today's active nutrition/fitness date key (YYYY-MM-DD).
+ * The day starts at 5:00 AM (Africa/Cairo).
+ * Meals, workouts, and logs recorded between 00:00 and 04:59 belong to the previous day's cycle.
  */
 export function getTodayDateKey(): string {
-  const d = new Date();
-  if (d.getHours() < 5) {
-    d.setDate(d.getDate() - 1);
-  }
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return toCairoNutritionDateKey(new Date());
 }
 
 export function formatReadableDateKey(dateKey: string): string {
@@ -56,6 +86,60 @@ export function formatReadableDateKey(dateKey: string): string {
     day: 'numeric',
     year: 'numeric',
   });
+}
+
+function resolveSleepAndWeightForDate(params: {
+  dateKey: string;
+  isToday: boolean;
+  savedDayNutrition?: CompletedNutritionLog;
+  currentMealSystem?: MealSystem | null;
+}): {
+  wakeTime?: string;
+  sleepTime?: string;
+  morningWeight?: number;
+} {
+  const { dateKey, isToday, savedDayNutrition, currentMealSystem } = params;
+
+  let rawWake = savedDayNutrition?.wakeTime;
+  let rawSleep = savedDayNutrition?.sleepTime;
+  let morningWeight = savedDayNutrition?.morningWeight;
+
+  if (isToday && typeof window !== 'undefined') {
+    try {
+      if (!rawWake) {
+        rawWake =
+          localStorage.getItem(`osama_nutrition_wake_time_${dateKey}`) ||
+          localStorage.getItem('osama_nutrition_wake_time') ||
+          undefined;
+      }
+      if (!rawSleep) {
+        rawSleep =
+          localStorage.getItem(`osama_nutrition_sleep_time_${dateKey}`) ||
+          localStorage.getItem('osama_nutrition_sleep_time') ||
+          undefined;
+      }
+      if (morningWeight === undefined) {
+        const rawWeight = localStorage.getItem(`osama_nutrition_morning_weight_${dateKey}`);
+        if (rawWeight && !isNaN(parseFloat(rawWeight))) {
+          morningWeight = parseFloat(rawWeight);
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
+  if (!rawWake && isToday && currentMealSystem?.wakeTime) {
+    rawWake = currentMealSystem.wakeTime;
+  }
+  if (!rawSleep && isToday && currentMealSystem?.sleepTime) {
+    rawSleep = currentMealSystem.sleepTime;
+  }
+
+  const wakeTime = rawWake ? formatTimeTo12h(rawWake) : undefined;
+  const sleepTime = rawSleep ? formatTimeTo12h(rawSleep) : undefined;
+
+  return { wakeTime, sleepTime, morningWeight };
 }
 
 /**
@@ -80,6 +164,7 @@ export function generateGymReportText(params: {
   } = params;
 
   const readableDate = formatReadableDateKey(dateKey);
+  const isToday = dateKey === getTodayDateKey();
   const dayWorkouts = workoutLogs.filter((l) => toLocalDateKey(l.completedAt) === dateKey);
   const dayBoxing = boxingLogs.filter((l) => toLocalDateKey(l.completedAt) === dateKey);
 
@@ -149,9 +234,12 @@ export function generateGymReportText(params: {
     });
   } else {
     lines.push(`[DIDN'T DO] No gym workout session logged on ${readableDate}.`);
-    if (workoutSystems.length > 0) {
+    if (isToday && workoutSystems.length > 0) {
       const currentSys = workoutSystems.find((s) => s.isCurrent) || workoutSystems[0];
-      const activeDay = currentSys?.days[0];
+      const scheduledDayId = currentSys?.weeklySchedule?.[new Date().getDay()]?.linkedDayId;
+      const activeDay =
+        (scheduledDayId ? currentSys?.days.find((d) => d.id === scheduledDayId) : undefined) ||
+        currentSys?.days[0];
       const plannedActive = activeDay?.exercises.filter((ex) => !ex.disabled) || [];
       if (activeDay && plannedActive.length > 0) {
         lines.push(`  Current Routine (${activeDay.title}):`);
@@ -180,14 +268,18 @@ export function generateGymReportText(params: {
       lines.push(`[DONE] ${versionTag}: ${b.workoutName} (${modeLabel}${windowStr} | ${b.durationMinutes} min | ${b.totalRoundsCompleted} rounds)`);
       b.drills.forEach((d) => {
         const comboStr = d.comboOrCues ? ` [Focus/Combo: "${d.comboOrCues}"]` : '';
+        const warningStr = d.warning ? ` [⚠️ CAUTION: "${d.warning}"]` : '';
         const noteStr = d.notes ? ` [Today's Note: "${d.notes}"]` : '';
-        const detailsSuffix = `${comboStr}${noteStr}`;
+        const detailsSuffix = `${comboStr}${warningStr}${noteStr}`;
+        const progressMetric = d.repsSummary
+          ? `${d.roundsCompleted}/${d.totalRounds} sets · ${d.repsSummary}`
+          : `${d.roundsCompleted}/${d.totalRounds} rounds`;
         if (d.roundsCompleted >= d.totalRounds && d.totalRounds > 0) {
-          lines.push(`  • Done: ${d.drillName} (${d.roundsCompleted}/${d.totalRounds} rounds)${detailsSuffix}`);
+          lines.push(`  • Done: ${d.drillName} (${progressMetric})${detailsSuffix}`);
         } else if (d.roundsCompleted > 0) {
-          lines.push(`  • Partial: ${d.drillName} (${d.roundsCompleted}/${d.totalRounds} rounds done, ${d.totalRounds - d.roundsCompleted} skipped)${detailsSuffix}`);
+          lines.push(`  • Partial: ${d.drillName} (${progressMetric} done, ${d.totalRounds - d.roundsCompleted} skipped)${detailsSuffix}`);
         } else {
-          lines.push(`  • Didn't Do: ${d.drillName} (0/${d.totalRounds} rounds)${detailsSuffix}`);
+          lines.push(`  • Didn't Do: ${d.drillName} (0/${d.totalRounds} ${d.repsSummary ? `sets · ${d.repsSummary}` : 'rounds'})${detailsSuffix}`);
         }
 
         if (d.roundDetails && d.roundDetails.some((r) => r.focusCombo || r.notes)) {
@@ -346,31 +438,26 @@ export function generateNutritionReportText(params: {
   }
 
   // 4. BODY WEIGHT, SLEEP & WAKE SCHEDULE
-  const wakeTime = savedDayNutrition?.wakeTime || (isToday && currentMealSystem?.wakeTime ? currentMealSystem.wakeTime : undefined);
-  const sleepTime = savedDayNutrition?.sleepTime || (isToday && currentMealSystem?.sleepTime ? currentMealSystem.sleepTime : undefined);
-  let morningWeight = savedDayNutrition?.morningWeight;
-  if (!morningWeight && isToday && typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(`osama_nutrition_morning_weight_${dateKey}`);
-      if (raw && !isNaN(parseFloat(raw))) morningWeight = parseFloat(raw);
-    } catch {
-      // Ignore
-    }
-  }
+  const { wakeTime, sleepTime, morningWeight } = resolveSleepAndWeightForDate({
+    dateKey,
+    isToday,
+    savedDayNutrition,
+    currentMealSystem,
+  });
 
   const sleepDuration = calculateSleepDuration(sleepTime, wakeTime);
 
-  if (wakeTime || sleepTime || morningWeight) {
+  if (isToday || wakeTime || sleepTime || morningWeight !== undefined) {
     lines.push(``);
     lines.push(`4. BODY WEIGHT & SLEEP SCHEDULE (LAST NIGHT & TODAY)`);
     lines.push(`-----------------------------------------`);
-    if (morningWeight) {
+    if (morningWeight !== undefined) {
       lines.push(`• Morning Weight: ${morningWeight} ${unit}`);
     } else {
       lines.push(`• Morning Weight: Not logged today (optional)`);
     }
     if (sleepTime) lines.push(`• Slept At (Night Before): ${sleepTime}`);
-    if (wakeTime) lines.push(`• Wake-Up Time (Today): ${wakeTime}`);
+    lines.push(`• Wake-Up Time (Today): ${wakeTime || 'Not logged yet'}`);
     if (sleepDuration) lines.push(`• Total Sleep Duration: ${sleepDuration.formatted}`);
   }
 
@@ -472,8 +559,10 @@ export function generateRoutinesReportText(params: {
     return lines.join('\n');
   }
 
-  const morningItems = routines.filter((r) => r.routineType === 'morning');
-  const nightItems = routines.filter((r) => r.routineType === 'night');
+  const isToday = dateKey === getTodayDateKey();
+  const morningItems = isToday ? routines.filter((r) => r.routineType === 'morning') : [];
+  const nightItems = isToday ? routines.filter((r) => r.routineType === 'night') : [];
+  const effectiveGripReps = isToday ? handGripReps : 0;
 
   const morningDone = morningItems.filter((r) => r.completed);
   const nightDone = nightItems.filter((r) => r.completed);
@@ -485,20 +574,25 @@ export function generateRoutinesReportText(params: {
   lines.push(`=========================================`);
   lines.push(``);
 
+  if (!isToday) {
+    lines.push(`• No saved daily routine log recorded for ${readableDate}.`);
+    return lines.join('\n');
+  }
+
   // 1. HAND GRIP REPS TRACKER
   lines.push(`1. HAND GRIP REPS TRACKER (قبضة اليد)`);
   lines.push(`-----------------------------------------`);
   const target = 1000;
   const max = 2000;
-  const gripPercent = Math.min(100, Math.round((handGripReps / target) * 100));
-  const gripStatus = handGripReps >= max
-    ? `🏆 MAXIMUM 2,000 GOAL HIT (${handGripReps.toLocaleString()} / 2,000 reps - 100% of Max)`
-    : handGripReps >= target
-    ? `🎯 DAILY TARGET ACHIEVED (${handGripReps.toLocaleString()} / 1,000 reps - ${gripPercent}%)`
-    : handGripReps > 0
-    ? `⚡ In Progress: ${handGripReps.toLocaleString()} / 1,000 reps (${(target - handGripReps).toLocaleString()} reps remaining)`
+  const gripPercent = Math.min(100, Math.round((effectiveGripReps / target) * 100));
+  const gripStatus = effectiveGripReps >= max
+    ? `🏆 MAXIMUM 2,000 GOAL HIT (${effectiveGripReps.toLocaleString()} / 2,000 reps - 100% of Max)`
+    : effectiveGripReps >= target
+    ? `🎯 DAILY TARGET ACHIEVED (${effectiveGripReps.toLocaleString()} / 1,000 reps - ${gripPercent}%)`
+    : effectiveGripReps > 0
+    ? `⚡ In Progress: ${effectiveGripReps.toLocaleString()} / 1,000 reps (${(target - effectiveGripReps).toLocaleString()} reps remaining)`
     : `[NOT DONE] 0 / 1,000 reps recorded today.`;
-  lines.push(`• Total Reps: ${handGripReps.toLocaleString()} reps (Daily Target: 1,000 | Max: 2,000)`);
+  lines.push(`• Total Reps: ${effectiveGripReps.toLocaleString()} reps (Daily Target: 1,000 | Max: 2,000)`);
   lines.push(`• Status: ${gripStatus}`);
   lines.push(``);
 
@@ -564,7 +658,7 @@ export function generateRoutinesReportText(params: {
   }
   lines.push(``);
   lines.push(`=========================================`);
-  lines.push(`Summary: Morning: ${morningDone.length}/${morningItems.length} | Night: ${nightDone.length}/${nightItems.length} | Grip: ${handGripReps.toLocaleString()}/1,000 reps`);
+  lines.push(`Summary: Morning: ${morningDone.length}/${morningItems.length} | Night: ${nightDone.length}/${nightItems.length} | Grip: ${effectiveGripReps.toLocaleString()}/1,000 reps`);
   lines.push(`=========================================`);
 
   return lines.join('\n');
@@ -676,12 +770,19 @@ export function generateDailyReportText(params: {
       if (w.userNotes) {
         lines.push(`  • Workout Note: "${w.userNotes}"`);
       }
+      if (w.overloadNotes && w.overloadNotes.length > 0) {
+        lines.push(`  • Progressive Overload Milestones:`);
+        w.overloadNotes.forEach((note) => lines.push(`    - ${note}`));
+      }
     });
   } else {
     lines.push(`[DIDN'T DO] Gym Workout: No gym workout logged on this day.`);
-    if (params.workoutSystems && params.workoutSystems.length > 0) {
+    if (isToday && params.workoutSystems && params.workoutSystems.length > 0) {
       const currentSys = params.workoutSystems.find((s) => s.isCurrent) || params.workoutSystems[0];
-      const activeDay = currentSys?.days[0];
+      const scheduledDayId = currentSys?.weeklySchedule?.[new Date().getDay()]?.linkedDayId;
+      const activeDay =
+        (scheduledDayId ? currentSys?.days.find((d) => d.id === scheduledDayId) : undefined) ||
+        currentSys?.days[0];
       const plannedActive = activeDay?.exercises.filter((ex) => !ex.disabled) || [];
       if (activeDay && plannedActive.length > 0) {
         lines.push(`  Planned Routine (${activeDay.title}):`);
@@ -710,12 +811,15 @@ export function generateDailyReportText(params: {
         const warningStr = d.warning ? ` [⚠️ CAUTION: "${d.warning}"]` : '';
         const noteStr = d.notes ? ` [Today's Note: "${d.notes}"]` : '';
         const detailsSuffix = `${comboStr}${warningStr}${noteStr}`;
+        const progressMetric = d.repsSummary
+          ? `${d.roundsCompleted}/${d.totalRounds} sets · ${d.repsSummary}`
+          : `${d.roundsCompleted}/${d.totalRounds} rounds`;
         if (d.roundsCompleted >= d.totalRounds && d.totalRounds > 0) {
-          lines.push(`  • Done: ${d.drillName} (${d.roundsCompleted}/${d.totalRounds} rounds)${detailsSuffix}`);
+          lines.push(`  • Done: ${d.drillName} (${progressMetric})${detailsSuffix}`);
         } else if (d.roundsCompleted > 0) {
-          lines.push(`  • Partial: ${d.drillName} (${d.roundsCompleted}/${d.totalRounds} rounds done, ${d.totalRounds - d.roundsCompleted} skipped)${detailsSuffix}`);
+          lines.push(`  • Partial: ${d.drillName} (${progressMetric} done, ${d.totalRounds - d.roundsCompleted} skipped)${detailsSuffix}`);
         } else {
-          lines.push(`  • Didn't Do: ${d.drillName} (0/${d.totalRounds} rounds)${detailsSuffix}`);
+          lines.push(`  • Didn't Do: ${d.drillName} (0/${d.totalRounds} ${d.repsSummary ? `sets · ${d.repsSummary}` : 'rounds'})${detailsSuffix}`);
         }
 
         if (d.roundDetails && d.roundDetails.some((r) => r.focusCombo || r.notes)) {
@@ -747,19 +851,42 @@ export function generateDailyReportText(params: {
     savedDayNutrition.meals.forEach((m) => {
       const statusTag = m.completed ? '[ATE]' : '[SKIPPED/FORGOTTEN]';
       const optStr = m.selectedOptionTitle ? ` (${m.selectedOptionTitle})` : '';
-      const mealNote = m.notes || currentMealSystem?.meals.find((cm) => cm.id === m.mealId || cm.name === m.mealName)?.notes;
+      const mealNote =
+        m.notes ||
+        (isToday
+          ? currentMealSystem?.meals.find((cm) => cm.id === m.mealId || cm.name === m.mealName)?.notes
+          : undefined);
       const noteStr = mealNote ? ` [Note: "${mealNote}"]` : '';
       lines.push(`  ${statusTag} ${m.mealName} [${m.scheduledTime}]${optStr}${noteStr}`);
+      const eatenFoods = m.foods.filter((f) => f.consumed);
+      if (eatenFoods.length > 0) {
+        lines.push(`    • Foods Eaten: ${eatenFoods.map((f) => `${f.name} (${f.portion})`).join(', ')}`);
+      }
+      const missedFoods = m.foods.filter((f) => !f.consumed);
+      if (missedFoods.length > 0) {
+        lines.push(`    • Foods Skipped: ${missedFoods.map((f) => `${f.name} (${f.portion})`).join(', ')}`);
+      }
     });
   } else if (isToday && currentMealSystem) {
     lines.push(`Status: Day in Progress (Unfinished meals are pending, not skipped)`);
     currentMealSystem.meals.forEach((m) => {
       const selectedOpt = m.options?.find((o) => o.id === m.selectedOptionId);
       const isComplete = m.consumed || (m.foods.length > 0 && m.foods.every((f) => f.consumed));
-      const statusTag = isComplete ? '[ATE]' : '[PENDING LATER TODAY]';
+      const hasPartial = !isComplete && m.foods.some((f) => f.consumed);
+      const statusTag = isComplete ? '[ATE]' : hasPartial ? '[PARTIAL]' : '[PENDING LATER TODAY]';
       const optStr = selectedOpt ? ` — Choice: ${selectedOpt.title}` : '';
       const noteStr = m.notes ? ` [Note: "${m.notes}"]` : '';
       lines.push(`  ${statusTag} ${m.name} [${m.scheduledTime}]${optStr}${noteStr}`);
+      const eatenFoods = m.foods.filter((f) => f.consumed);
+      if (hasPartial && eatenFoods.length > 0) {
+        lines.push(`    • Foods Eaten: ${eatenFoods.map((f) => `${f.name} (${f.portion})`).join(', ')}`);
+      }
+      if (hasPartial) {
+        const remainingFoods = m.foods.filter((f) => !f.consumed);
+        if (remainingFoods.length > 0) {
+          lines.push(`    • Remaining: ${remainingFoods.map((f) => `${f.name} (${f.portion})`).join(', ')}`);
+        }
+      }
     });
   } else {
     lines.push(`  • No nutrition log saved for this date.`);
@@ -767,31 +894,31 @@ export function generateDailyReportText(params: {
 
   lines.push(``);
 
-  // 3. WATER & SUPPLEMENTS
-  lines.push(`3. WATER & SUPPLEMENTS`);
+  // 3. WATER, SUPPLEMENTS & WALKING
+  lines.push(`3. WATER, SUPPLEMENTS & WALKING`);
   lines.push(`-----------------------------------------`);
 
-  const waterGlasses = savedDayNutrition
-    ? savedDayNutrition.waterGlasses
-    : isToday && currentMealSystem
-    ? currentMealSystem.waterCount ?? 0
-    : 0;
-  const waterTarget = savedDayNutrition
-    ? savedDayNutrition.waterTarget
-    : isToday && currentMealSystem
-    ? currentMealSystem.waterTarget ?? 8
-    : 8;
+  if (savedDayNutrition || isToday) {
+    const waterGlasses = savedDayNutrition
+      ? savedDayNutrition.waterGlasses
+      : currentMealSystem?.waterCount ?? 0;
+    const waterTarget = savedDayNutrition
+      ? savedDayNutrition.waterTarget
+      : currentMealSystem?.waterTarget ?? 8;
+    const remainingGlasses = Math.max(0, waterTarget - waterGlasses);
 
-  const remainingGlasses = Math.max(0, waterTarget - waterGlasses);
-  lines.push(
-    `Water: ${waterGlasses}/${waterTarget} glasses (${waterGlasses * 250} ml)${
-      savedDayNutrition && remainingGlasses > 0
-        ? ` — Missed ${remainingGlasses} glasses`
-        : !savedDayNutrition && isToday
-        ? ` (${remainingGlasses} glasses remaining today)`
-        : ' — Goal Hit!'
-    }`
-  );
+    lines.push(
+      `Water: ${waterGlasses}/${waterTarget} glasses (${waterGlasses * 250} ml)${
+        remainingGlasses === 0
+          ? ' — Goal Hit! 💧'
+          : savedDayNutrition
+          ? ` — Missed ${remainingGlasses} glass${remainingGlasses > 1 ? 'es' : ''}`
+          : ` (${remainingGlasses} glass${remainingGlasses > 1 ? 'es' : ''} remaining today)`
+      }`
+    );
+  } else {
+    lines.push(`Water: No hydration log saved for this date.`);
+  }
 
   const supsSource = savedDayNutrition
     ? savedDayNutrition.supplements
@@ -822,36 +949,32 @@ export function generateDailyReportText(params: {
   }
 
   // 4. BODY WEIGHT, SLEEP & WAKE SCHEDULE
-  const wakeTime = savedDayNutrition?.wakeTime || (isToday && currentMealSystem?.wakeTime ? currentMealSystem.wakeTime : undefined);
-  const sleepTime = savedDayNutrition?.sleepTime || (isToday && currentMealSystem?.sleepTime ? currentMealSystem.sleepTime : undefined);
-  let morningWeight = savedDayNutrition?.morningWeight;
-  if (!morningWeight && isToday && typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(`osama_nutrition_morning_weight_${dateKey}`);
-      if (raw && !isNaN(parseFloat(raw))) morningWeight = parseFloat(raw);
-    } catch {
-      // Ignore
-    }
-  }
+  const { wakeTime, sleepTime, morningWeight } = resolveSleepAndWeightForDate({
+    dateKey,
+    isToday,
+    savedDayNutrition,
+    currentMealSystem,
+  });
 
   const sleepDuration = calculateSleepDuration(sleepTime, wakeTime);
 
-  if (wakeTime || sleepTime || morningWeight) {
+  if (isToday || wakeTime || sleepTime || morningWeight !== undefined) {
     lines.push(``);
     lines.push(`4. BODY WEIGHT & SLEEP SCHEDULE (LAST NIGHT & TODAY)`);
     lines.push(`-----------------------------------------`);
-    if (morningWeight) {
+    if (morningWeight !== undefined) {
       lines.push(`• Morning Weight: ${morningWeight} ${unit}`);
     } else {
       lines.push(`• Morning Weight: Not logged today (optional)`);
     }
     if (sleepTime) lines.push(`• Slept At (Night Before): ${sleepTime}`);
-    if (wakeTime) lines.push(`• Wake-Up Time (Today): ${wakeTime}`);
+    lines.push(`• Wake-Up Time (Today): ${wakeTime || 'Not logged yet'}`);
     if (sleepDuration) lines.push(`• Total Sleep Duration: ${sleepDuration.formatted}`);
   }
 
   // 5. DAILY ROUTINES & HAND GRIP REPS
-  if (savedRoutineLog || routines.length > 0 || handGripReps > 0) {
+  const hasTodayLiveRoutines = isToday && (routines.length > 0 || handGripReps > 0);
+  if (savedRoutineLog || hasTodayLiveRoutines) {
     lines.push(``);
     lines.push(`5. DAILY ROUTINES & HAND GRIP (MORNING & NIGHT)`);
     lines.push(`-----------------------------------------`);
@@ -879,7 +1002,7 @@ export function generateDailyReportText(params: {
       if (savedRoutineLog.userNotes) {
         lines.push(`  • Routine Note: "${savedRoutineLog.userNotes}"`);
       }
-    } else {
+    } else if (hasTodayLiveRoutines) {
       const morningItems = routines.filter((r) => r.routineType === 'morning');
       const nightItems = routines.filter((r) => r.routineType === 'night');
       if (morningItems.length > 0) {
@@ -887,10 +1010,17 @@ export function generateDailyReportText(params: {
         lines.push(`• Morning Routine: ${mDone}/${morningItems.length} movements completed`);
         morningItems.forEach((item) => {
           const status = item.completed ? '[DONE]' : '[DIDN\'T DO]';
+          const metricParts: string[] = [];
+          if (item.targetSets && item.targetReps) metricParts.push(`${item.targetSets}×${item.targetReps}`);
+          else if (item.targetReps) metricParts.push(`${item.targetReps} reps`);
+          if (item.weight) metricParts.push(`${item.weight}${unit}`);
+          if (item.durationMinutes) metricParts.push(`${item.durationMinutes}m`);
+          else if (item.durationSeconds) metricParts.push(`${item.durationSeconds}s`);
+          const metricStr = metricParts.length > 0 ? ` · ${metricParts.join(' ')}` : '';
           const note = item.notes ? ` [Note: "${item.notes}"]` : '';
           const cue = item.cues ? ` [Cue: "${item.cues}"]` : '';
           const warn = item.warning ? ` [⚠️ CAUTION: "${item.warning}"]` : '';
-          lines.push(`  ${status} ${item.title} (${item.category.toUpperCase()})${cue}${note}${warn}`);
+          lines.push(`  ${status} ${item.title} (${item.category.toUpperCase()}${metricStr})${cue}${note}${warn}`);
         });
       }
       if (nightItems.length > 0) {
@@ -898,13 +1028,25 @@ export function generateDailyReportText(params: {
         lines.push(`• Night Routine: ${nDone}/${nightItems.length} movements completed`);
         nightItems.forEach((item) => {
           const status = item.completed ? '[DONE]' : '[DIDN\'T DO]';
+          const metricParts: string[] = [];
+          if (item.targetSets && item.targetReps) metricParts.push(`${item.targetSets}×${item.targetReps}`);
+          else if (item.targetReps) metricParts.push(`${item.targetReps} reps`);
+          if (item.weight) metricParts.push(`${item.weight}${unit}`);
+          if (item.durationMinutes) metricParts.push(`${item.durationMinutes}m`);
+          else if (item.durationSeconds) metricParts.push(`${item.durationSeconds}s`);
+          const metricStr = metricParts.length > 0 ? ` · ${metricParts.join(' ')}` : '';
           const note = item.notes ? ` [Note: "${item.notes}"]` : '';
           const cue = item.cues ? ` [Cue: "${item.cues}"]` : '';
           const warn = item.warning ? ` [⚠️ CAUTION: "${item.warning}"]` : '';
-          lines.push(`  ${status} ${item.title} (${item.category.toUpperCase()})${cue}${note}${warn}`);
+          lines.push(`  ${status} ${item.title} (${item.category.toUpperCase()}${metricStr})${cue}${note}${warn}`);
         });
       }
     }
+  } else if (isToday) {
+    lines.push(``);
+    lines.push(`5. DAILY ROUTINES & HAND GRIP (MORNING & NIGHT)`);
+    lines.push(`-----------------------------------------`);
+    lines.push(`• No routines or hand grip reps logged today yet.`);
   }
 
   return lines.join('\n');
@@ -919,7 +1061,9 @@ export function generateAIPromptMarkdown(
   currentMealSystem?: MealSystem | null,
   walkingSessions: WalkingSession[] = [],
   workoutSystems: WorkoutSystem[] = [],
-  routineLogs: CompletedRoutineLog[] = []
+  routineLogs: CompletedRoutineLog[] = [],
+  routines: DailyRoutineItem[] = [],
+  handGripReps: number = 0
 ): string {
   const todayReport = generateDailyReportText({
     dateKey: getTodayDateKey(),
@@ -931,6 +1075,8 @@ export function generateAIPromptMarkdown(
     currentMealSystem,
     workoutSystems,
     walkingSessions,
+    routines,
+    handGripReps,
     routineLogs,
   });
 
@@ -1121,7 +1267,10 @@ export function downloadLogsAsMarkdown(
   nutritionLogs: CompletedNutritionLog[] = [],
   currentMealSystem?: MealSystem | null,
   workoutSystems: WorkoutSystem[] = [],
-  routineLogs: CompletedRoutineLog[] = []
+  routineLogs: CompletedRoutineLog[] = [],
+  walkingSessions: WalkingSession[] = [],
+  routines: DailyRoutineItem[] = [],
+  handGripReps: number = 0
 ) {
   const md = generateAIPromptMarkdown(
     logs,
@@ -1130,9 +1279,11 @@ export function downloadLogsAsMarkdown(
     boxingLogs,
     nutritionLogs,
     currentMealSystem,
-    [],
+    walkingSessions,
     workoutSystems,
-    routineLogs
+    routineLogs,
+    routines,
+    handGripReps
   );
   downloadFile(
     md,

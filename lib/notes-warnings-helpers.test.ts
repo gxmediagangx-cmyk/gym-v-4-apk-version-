@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  migrateBoxingDrillCuesFromNotes,
   migrateRoutineCuesFromNotes,
   resolveBoxingDrillsOnSessionComplete,
   resolveGymExercisesOnSessionComplete,
@@ -270,4 +271,51 @@ test('resolveRoutineWarningsOnSave keeps today warning and clears previous day w
   assert.equal(res.routines[1].warning, undefined);
   assert.equal(res.nextWarningMeta['dr-prev'], undefined);
   assert.ok(res.nextWarningMeta['dr-today']);
+});
+
+test('migrateBoxingDrillCuesFromNotes clears duplicate cue text from temporary notes while preserving real notes', () => {
+  const workouts: BoxingWorkout[] = [
+    {
+      id: 'boxing-solo-bag-footwork',
+      name: 'Default Boxing',
+      description: '',
+      mode: 'solo',
+      defaultRoundSeconds: 120,
+      defaultRestSeconds: 60,
+      drills: [
+        makeDrill({
+          id: 'jump-rope-dup',
+          comboOrCues: 'Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
+          notes: 'Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
+        }),
+        makeDrill({
+          id: 'legacy-cue-only-in-notes',
+          comboOrCues: undefined,
+          notes: '• Keep chin tucked\n• Snap jab back to cheek',
+        }),
+        makeDrill({
+          id: 'real-session-feedback',
+          comboOrCues: '• Snap jab cleanly',
+          notes: 'Tripped twice in round 2 when breathing got heavy',
+        }),
+      ],
+    },
+  ];
+
+  const res = migrateBoxingDrillCuesFromNotes(workouts);
+  assert.equal(res.migrated, true);
+  assert.equal(res.workouts[0].drills[0].notes, undefined);
+  assert.equal(
+    res.workouts[0].drills[0].comboOrCues,
+    'Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.'
+  );
+  assert.equal(res.workouts[0].drills[1].notes, undefined);
+  assert.equal(
+    res.workouts[0].drills[1].comboOrCues,
+    '• Keep chin tucked\n• Snap jab back to cheek'
+  );
+  assert.equal(
+    res.workouts[0].drills[2].notes,
+    'Tripped twice in round 2 when breathing got heavy'
+  );
 });

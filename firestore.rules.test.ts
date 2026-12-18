@@ -46,4 +46,6 @@ test('firestore.rules includes default deny, ownership isolation, and all bluepr
   // Verify list rules enforce ownerId and updates enforce affectedKeys().hasOnly()
   assert.match(rules, /allow list: if isOwner\(userId\) && existing\(\)\.ownerId == request\.auth\.uid;/);
   assert.match(rules, /affectedKeys\(\)\.hasOnly\(/);
+  assert.match(rules, /'weeklySchedule'/);
+  assert.match(rules, /'weeklySummary'/);
 });

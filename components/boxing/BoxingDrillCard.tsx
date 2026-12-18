@@ -29,6 +29,7 @@ import {
   FileText,
   Pencil,
   AlertTriangle,
+  Bookmark,
 } from 'lucide-react';
 import {
   BoxingDrill,
@@ -155,6 +156,18 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
   const [editRoundSecs, setEditRoundSecs] = useState(drill.roundDurationSeconds || 60);
   const [editRestSecs, setEditRestSecs] = useState(drill.restSeconds || 60);
   const [editRoundsCount, setEditRoundsCount] = useState(drill.rounds.length || 3);
+
+  // Dedicated Permanent Focus & Form Cue state
+  const [isEditingCues, setIsEditingCues] = useState(false);
+  const [cuesText, setCuesText] = useState(drill.comboOrCues || '');
+  const [prevDrillCues, setPrevDrillCues] = useState(drill.comboOrCues);
+  if (drill.comboOrCues !== prevDrillCues) {
+    setPrevDrillCues(drill.comboOrCues);
+    if (!isEditingCues) setCuesText(drill.comboOrCues || '');
+  }
+
+  // Inline clock collapse state (collapsing keeps timer running in pill & expandable bar)
+  const [isInlineClockCollapsed, setIsInlineClockCollapsed] = useState(false);
 
   // Dedicated Today's Session Note state
   const [isEditingNotes, setIsEditingNotes] = useState(false);
@@ -472,6 +485,26 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
       partnerAlternativeName: currentName,
       partnerAlternativeCues: currentCues,
     });
+  };
+
+  const handleSaveCues = () => {
+    const trimmed = cuesText.trim();
+    soundManager.playClickPop();
+    onUpdateDrill({
+      ...drill,
+      comboOrCues: trimmed || undefined,
+    });
+    setIsEditingCues(false);
+  };
+
+  const handleClearCues = () => {
+    soundManager.playClickPop();
+    onUpdateDrill({
+      ...drill,
+      comboOrCues: undefined,
+    });
+    setCuesText('');
+    setIsEditingCues(false);
   };
 
   const handleSaveNotes = () => {
@@ -831,75 +864,6 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
                 {formatTime(drill.roundDurationSeconds)} Work / {drill.restSeconds}s Rest
               </span>
             )}
-
-
-            {/* Today's Session Note Pill (Resets upon saving workout) */}
-            <span className="text-zinc-600 shrink-0">·</span>
-            {drill.notes ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setNotesText(drill.notes || '');
-                  setIsEditingNotes(!isEditingNotes);
-                  soundManager.playClickPop();
-                }}
-                className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 border border-sky-500/35 px-1.5 py-0.5 text-[11px] font-bold text-sky-300 hover:bg-sky-500/25 transition cursor-pointer"
-                title="Today's Session Note (resets after saving workout)"
-              >
-                <FileText className="w-3 h-3 text-sky-400" />
-                <span>Note</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setNotesText('');
-                  setIsEditingNotes(true);
-                  soundManager.playClickPop();
-                }}
-                className="inline-flex items-center gap-1 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
-                title="Add today's session note"
-              >
-                <FileText className="w-3 h-3 text-sky-400/70" />
-                <span>+ Note</span>
-              </button>
-            )}
-
-            {/* Caution Warning Pill - Prominent, Mobile-Friendly Amber Button */}
-            <span className="text-zinc-600 shrink-0">·</span>
-            {drill.warning ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setWarningText(drill.warning || '');
-                  setIsEditingWarning(!isEditingWarning);
-                  soundManager.playClickPop();
-                }}
-                className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 border border-amber-500/50 px-2 py-0.5 text-[11px] font-black text-amber-300 hover:bg-amber-500/30 transition cursor-pointer shadow-sm shrink-0"
-                title="Caution warning (Tap to edit/view)"
-              >
-                <AlertTriangle className="w-3 h-3 text-amber-400 stroke-[2.5]" />
-                <span>⚠️ Warning</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setWarningText('');
-                  setIsEditingWarning(true);
-                  soundManager.playClickPop();
-                }}
-                className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 px-1.5 py-0.5 text-[11px] font-medium text-amber-400 hover:text-amber-200 transition cursor-pointer shrink-0"
-                title="Add caution warning for this drill"
-              >
-                <AlertTriangle className="w-3 h-3 text-amber-400 stroke-[2.5]" />
-                <span>+ Warning</span>
-              </button>
-            )}
           </div>
 
           {totalDrills > 1 && (
@@ -934,6 +898,102 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
           )}
         </div>
 
+        {/* Dedicated Quick Action Strip: Cue · Note · Warning (Matches Gym ExerciseCard) */}
+        <div className="mt-2 flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+          {/* Permanent Focus & Form Cue Button */}
+          {drill.comboOrCues ? (
+            <button
+              type="button"
+              onClick={() => {
+                setCuesText(drill.comboOrCues || '');
+                setIsEditingCues(!isEditingCues);
+                soundManager.playClickPop();
+              }}
+              className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-[#d4b26f]/15 border border-[#d4b26f]/40 px-2.5 py-1 text-[11px] font-bold text-[#eed891] hover:bg-[#d4b26f]/25 active:scale-95 transition touch-manipulation cursor-pointer shrink-0"
+              title="Permanent Focus & Form Cue (Tap to edit)"
+            >
+              <Bookmark className="w-3.5 h-3.5 text-[#d4b26f]" />
+              <span>Cue</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setCuesText('');
+                setIsEditingCues(true);
+                soundManager.playClickPop();
+              }}
+              className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 px-2.5 py-1 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 active:scale-95 transition touch-manipulation cursor-pointer shrink-0"
+              title="Add permanent form cue"
+            >
+              <Bookmark className="w-3.5 h-3.5 text-[#d4b26f]/70" />
+              <span>+ Cue</span>
+            </button>
+          )}
+
+          {/* Today's Session Note Button (Resets after saving workout) */}
+          {drill.notes ? (
+            <button
+              type="button"
+              onClick={() => {
+                setNotesText(drill.notes || '');
+                setIsEditingNotes(!isEditingNotes);
+                soundManager.playClickPop();
+              }}
+              className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-sky-500/15 border border-sky-500/40 px-2.5 py-1 text-[11px] font-bold text-sky-300 hover:bg-sky-500/25 active:scale-95 transition touch-manipulation cursor-pointer shrink-0"
+              title="Today's Session Note (resets after saving workout)"
+            >
+              <FileText className="w-3.5 h-3.5 text-sky-400" />
+              <span>Note</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setNotesText('');
+                setIsEditingNotes(true);
+                soundManager.playClickPop();
+              }}
+              className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 px-2.5 py-1 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 active:scale-95 transition touch-manipulation cursor-pointer shrink-0"
+              title="Add today's session note"
+            >
+              <FileText className="w-3.5 h-3.5 text-sky-400/70" />
+              <span>+ Note</span>
+            </button>
+          )}
+
+          {/* Caution Warning Button */}
+          {drill.warning ? (
+            <button
+              type="button"
+              onClick={() => {
+                setWarningText(drill.warning || '');
+                setIsEditingWarning(!isEditingWarning);
+                soundManager.playClickPop();
+              }}
+              className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-amber-500/20 border border-amber-500/50 px-2.5 py-1 text-[11px] font-black text-amber-300 hover:bg-amber-500/30 active:scale-95 transition touch-manipulation cursor-pointer shrink-0 shadow-sm"
+              title="Caution warning (Tap to edit/view)"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 stroke-[2.5]" />
+              <span>⚠️ Warning</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setWarningText('');
+                setIsEditingWarning(true);
+                soundManager.playClickPop();
+              }}
+              className="inline-flex min-h-[30px] items-center gap-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 hover:border-amber-500/50 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:text-amber-200 active:scale-95 transition touch-manipulation cursor-pointer shrink-0"
+              title="Add caution warning for this drill"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 stroke-[2.5]" />
+              <span>+ Warning</span>
+            </button>
+          )}
+        </div>
+
         {/* Third Row: Action Buttons */}
         <div className="mt-2 grid grid-cols-2 gap-2">
           {/* Solo <-> Partner Button */}
@@ -952,6 +1012,7 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
             <button
               type="button"
               onClick={() => {
+                setIsInlineClockCollapsed(false);
                 if (isThisDrillActive) {
                   onTimerCommand?.('togglePlay');
                 } else {
@@ -986,6 +1047,7 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
             <button
               type="button"
               onClick={() => {
+                setIsInlineClockCollapsed(false);
                 if (isThisDrillActive) {
                   onTimerCommand?.('togglePlay');
                 } else {
@@ -1010,8 +1072,34 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
         </div>
       </div>
 
+      {/* COMPACT EXPAND BAR WHEN INLINE CLOCK WAS COLLAPSED */}
+      {isThisDrillActive && liveTimerState && isInlineClockCollapsed && (
+        <div className="mx-3.5 mb-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setIsInlineClockCollapsed(false);
+              soundManager.playClickPop();
+            }}
+            className="flex w-full items-center gap-2 rounded-xl border border-[#d4b26f]/40 bg-[#15151f] px-3 py-2 text-left hover:border-[#d4b26f] transition cursor-pointer"
+            title="Show inline round clock"
+          >
+            <Bell className={`w-3.5 h-3.5 shrink-0 ${liveTimerState.phase === 'rest' ? 'text-emerald-400' : 'text-[#d4b26f]'}`} />
+            <span className="text-xs font-bold text-zinc-200 truncate">
+              {liveTimerState.phase === 'rest'
+                ? 'Corner Rest'
+                : `Round ${liveTimerState.currentRound}/${liveTimerState.totalRounds}`}
+            </span>
+            <span className="font-mono text-xs font-black text-[#eed891]">
+              {formatTime(liveTimerState.secondsLeft)}
+            </span>
+            <span className="text-[11px] font-bold text-[#d4b26f] ml-auto">Show Clock</span>
+          </button>
+        </div>
+      )}
+
       {/* INLINE LIVE ROUND & CORNER REST TIMER */}
-      {isThisDrillActive && liveTimerState && (
+      {isThisDrillActive && liveTimerState && !isInlineClockCollapsed && (
         <div
           className={`mx-3.5 mb-3 overflow-hidden rounded-2xl border p-3 space-y-2.5 transition-all ${
             liveTimerState.phase === 'work' &&
@@ -1039,14 +1127,20 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => onTimerCommand?.('stop')}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/5 text-zinc-400 hover:text-white cursor-pointer"
-              title="Stop timer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsInlineClockCollapsed(true);
+                  soundManager.playClickPop();
+                }}
+                className="flex h-7 items-center gap-1 rounded-lg bg-white/5 px-2.5 text-[10px] font-bold text-zinc-300 hover:text-white cursor-pointer"
+                title="Collapse inline clock (timer keeps running)"
+              >
+                <ChevronUp className="w-3.5 h-3.5" />
+                <span>Hide</span>
+              </button>
+            </div>
           </div>
 
           {/* Centered Countdown Stepper Row */}
@@ -1330,25 +1424,107 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
         </div>
       )}
 
-      {/* Combination / Technical Cues Box with Large High-Contrast Font */}
-      {!isEditingDetails && drill.comboOrCues && (
+      {/* Combination / Technical Cues Box with Dedicated Inline Editor & Empty CTA */}
+      {!isEditingDetails && !isEditingCues && drill.comboOrCues && (
         <div
-          onClick={openEditDetails}
+          onClick={() => {
+            setCuesText(drill.comboOrCues || '');
+            setIsEditingCues(true);
+            soundManager.playClickPop();
+          }}
           className="mx-3.5 mb-2.5 cursor-pointer rounded-2xl border-2 border-[#d4b26f]/40 bg-black/75 p-3.5 sm:p-4 hover:border-[#d4b26f] transition group shadow-md"
-          title="Tap to customize cues, timing and combinations"
+          title="Permanent Focus & Form Cue (Tap to edit)"
         >
-          <div className="flex items-center justify-between text-xs sm:text-sm font-black uppercase tracking-wider text-[#d4b26f] mb-1.5">
-            <span className="flex items-center gap-1.5 text-[#eed891]">
-              <Flame className="w-4 h-4 text-[#d4b26f] fill-current" />
-              Focus & Form Cue
+          <div className="flex items-center justify-between gap-2 text-xs sm:text-sm font-black uppercase tracking-wider text-[#d4b26f] mb-1.5">
+            <span className="flex items-center gap-1.5 text-[#eed891] flex-wrap">
+              <Bookmark className="w-4 h-4 text-[#d4b26f]" />
+              <span>Focus &amp; Form Cue</span>
+              <span className="text-[9px] font-bold normal-case tracking-normal text-zinc-400 bg-white/5 border border-white/10 px-1.5 py-0.5 rounded">
+                Permanent
+              </span>
             </span>
-            <span className="text-[11px] font-bold text-zinc-400 group-hover:text-[#eed891] bg-white/[0.05] border border-white/10 px-2 py-0.5 rounded-md flex items-center gap-1">
+            <span className="text-[11px] font-bold text-zinc-400 group-hover:text-[#eed891] bg-white/[0.05] border border-white/10 px-2 py-0.5 rounded-md flex items-center gap-1 shrink-0">
               <Pencil className="w-3 h-3 text-[#d4b26f]" />
-              Tap to edit
+              Edit Cue
             </span>
           </div>
           <div className="font-mono text-lg sm:text-xl md:text-2xl font-black text-amber-200 tracking-wide leading-relaxed break-words whitespace-pre-line drop-shadow-sm">
             {drill.comboOrCues}
+          </div>
+        </div>
+      )}
+
+      {!isEditingDetails && !isEditingCues && !drill.comboOrCues && (
+        <div className="mx-3.5 mb-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setCuesText('');
+              setIsEditingCues(true);
+              soundManager.playClickPop();
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-xl border border-dashed border-[#d4b26f]/35 bg-[#161622]/70 hover:bg-[#161622] hover:border-[#d4b26f] px-3.5 py-2.5 text-xs text-[#eed891] transition active:scale-[0.99] cursor-pointer group shadow-sm"
+          >
+            <span className="flex items-center gap-2 font-bold">
+              <Bookmark className="w-4 h-4 text-[#d4b26f] group-hover:scale-110 transition-transform" />
+              <span>+ Add Focus &amp; Form Cue</span>
+            </span>
+            <span className="text-[10px] font-mono text-zinc-400 bg-black/40 border border-white/5 px-2 py-0.5 rounded-md">
+              Permanent
+            </span>
+          </button>
+        </div>
+      )}
+
+      {!isEditingDetails && isEditingCues && (
+        <div className="mx-3.5 mb-2.5 rounded-xl border border-[#d4b26f]/45 bg-[#161622] p-3 space-y-2">
+          <div className="flex items-center justify-between text-xs font-bold text-[#eed891]">
+            <span className="flex items-center gap-1.5">
+              <Bookmark className="w-3.5 h-3.5 text-[#d4b26f]" />
+              <span>Focus &amp; Form Cue (Permanent)</span>
+            </span>
+            {drill.comboOrCues && (
+              <button
+                type="button"
+                onClick={handleClearCues}
+                className="text-[11px] text-rose-400 hover:text-rose-300 hover:underline cursor-pointer"
+              >
+                Delete Cue
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] text-zinc-400 leading-tight">
+            Permanent setup, combos &amp; form execution cues. Stays saved across every boxing session.
+          </p>
+          <textarea
+            value={cuesText}
+            onChange={(e) => setCuesText(e.target.value)}
+            onBlur={() => {
+              const trimmed = cuesText.trim();
+              if (trimmed !== (drill.comboOrCues || '')) {
+                onUpdateDrill({ ...drill, comboOrCues: trimmed || undefined });
+              }
+            }}
+            placeholder="e.g. Low jumps, relaxed shoulders, elbows close. Keep hands back to guard..."
+            className="w-full rounded-lg border border-white/10 bg-zinc-950 p-2.5 text-xs sm:text-sm font-mono text-white placeholder-zinc-500 focus:border-[#d4b26f] focus:outline-none"
+            rows={2}
+            autoFocus
+          />
+          <div className="flex justify-end gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => setIsEditingCues(false)}
+              className="px-2.5 py-1 text-xs sm:text-sm text-zinc-400 hover:text-white cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveCues}
+              className="rounded-lg bg-[#d4b26f] px-3.5 py-1.5 text-xs sm:text-sm font-bold text-black hover:bg-[#e2c487] cursor-pointer"
+            >
+              Save Cue
+            </button>
           </div>
         </div>
       )}
@@ -1716,6 +1892,7 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            setIsInlineClockCollapsed(false);
                             if (isRoundActive) {
                               onTimerCommand?.('togglePlay');
                             } else {
@@ -1746,7 +1923,10 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => onStartDrillTimer(drill, r.roundNumber, 'rest')}
+                          onClick={() => {
+                            setIsInlineClockCollapsed(false);
+                            onStartDrillTimer(drill, r.roundNumber, 'rest');
+                          }}
                           className="flex h-8 items-center gap-1 rounded-xl border border-white/10 bg-[#0e0e14] px-2 text-xs font-bold text-zinc-300 hover:border-[#d4b26f]/40 hover:text-white active:scale-95 transition cursor-pointer"
                           title="Start optional corner rest timer"
                         >
@@ -2108,13 +2288,13 @@ export const BoxingDrillCard: React.FC<BoxingDrillCardProps> = ({
                       {/* Specific Round Note */}
                       <div>
                         <label className="text-[10px] font-black uppercase tracking-wider text-sky-300 block mb-1">
-                          Round {r.roundNumber} Specific Technique Note / Cue
+                          Today&apos;s Round {r.roundNumber} Note (Temporary · Resets after save)
                         </label>
                         <input
                           type="text"
                           value={roundNotesText}
                           onChange={(e) => setRoundNotesText(e.target.value)}
-                          placeholder="e.g. Keep right hand glued to chin, turn hips on hook, don't drop elbows"
+                          placeholder="e.g. Right hand dropped late in round, pace felt sharp today..."
                           className="w-full rounded-xl border border-white/15 bg-zinc-950 px-2.5 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-sky-400 focus:outline-none"
                         />
                       </div>

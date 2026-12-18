@@ -77,6 +77,8 @@
         "isCurrent": { "type": "boolean" },
         "systemCreatedAt": { "type": "string", "maxLength": 64 },
         "days": { "type": "array", "description": "Ordered array of WorkoutDay objects." },
+        "weeklySchedule": { "type": "array", "description": "Optional 7-day customized schedule mapping weekdays to split days." },
+        "weeklySummary": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

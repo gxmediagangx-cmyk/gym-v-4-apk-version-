@@ -30,6 +30,7 @@ import {
   LogOut,
   RotateCcw,
   Mail,
+  X,
 } from 'lucide-react';
 import { soundManager } from '@/lib/sound';
 import { APP_THEMES } from '@/lib/themes';
@@ -82,6 +83,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [isCloudActionBusy, setIsCloudActionBusy] = useState(false);
   const [isPersisted, setIsPersisted] = useState<boolean | null>(null);
   const [settingsVibeFilter, setSettingsVibeFilter] = useState<'all' | 'cyber' | 'tactical' | 'royale'>('all');
+  const [pendingBackupImport, setPendingBackupImport] = useState<{
+    fileName: string;
+    jsonText: string;
+    summary: NonNullable<ReturnType<typeof localDb.inspectBackupSummary>>;
+  } | null>(null);
+  const [importScope, setImportScope] = useState({
+    includeWorkouts: true,
+    includeBoxing: true,
+    includeNutrition: false,
+    includeRoutinesAndWalks: true,
+    includeSettings: true,
+  });
+  const [isImportingBackup, setIsImportingBackup] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [prevSettings, setPrevSettings] = useState<AppSettings>(settings);
@@ -183,24 +197,66 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     try {
       const text = await file.text();
-      const success = await localDb.importFullBackup(text);
-      if (success) {
-        soundManager.playOverloadLevelUp();
-        setImportStatus(
-          user
-            ? 'Backup restored locally and queued for Cloud Sync!'
-            : 'Backup restored successfully!'
-        );
-        await onRestoreFullData();
-      } else {
-        setImportStatus('Invalid backup file.');
+      const summary = localDb.inspectBackupSummary(text);
+      if (!summary) {
+        setImportStatus('Invalid JSON backup file.');
+        return;
       }
+      soundManager.playClickPop();
+      setImportStatus(null);
+      setImportScope({
+        includeWorkouts: summary.workoutSystemsCount > 0 || summary.workoutLogsCount > 0,
+        includeBoxing: summary.boxingWorkoutsCount > 0 || summary.boxingLogsCount > 0,
+        // Default Nutrition unchecked when Gym/Boxing data is present so old meal plans don't overwrite the updated Nutrition board
+        includeNutrition:
+          summary.workoutSystemsCount === 0 &&
+          summary.workoutLogsCount === 0 &&
+          summary.boxingWorkoutsCount === 0 &&
+          summary.boxingLogsCount === 0 &&
+          (summary.mealSystemsCount > 0 || summary.nutritionLogsCount > 0),
+        includeRoutinesAndWalks:
+          summary.walkingSessionsCount > 0 ||
+          summary.dailyRoutinesCount > 0 ||
+          summary.routineLogsCount > 0,
+        includeSettings: summary.hasSettings,
+      });
+      setPendingBackupImport({
+        fileName: file.name,
+        jsonText: text,
+        summary,
+      });
     } catch {
       setImportStatus('Error reading file.');
     } finally {
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
+    }
+  };
+
+  const handleConfirmSelectiveImport = async () => {
+    if (!pendingBackupImport) return;
+    setIsImportingBackup(true);
+    try {
+      const success = await localDb.importFullBackup(pendingBackupImport.jsonText, importScope);
+      if (success) {
+        soundManager.playOverloadLevelUp();
+        const skippedParts: string[] = [];
+        if (!importScope.includeNutrition) skippedParts.push('Nutrition preserved');
+        if (!importScope.includeSettings) skippedParts.push('Settings preserved');
+        const note = skippedParts.length > 0 ? ` (${skippedParts.join(', ')})` : '';
+        setImportStatus(
+          user
+            ? `Backup restored locally${note} and queued for Cloud Sync!`
+            : `Backup restored successfully${note}!`
+        );
+        setPendingBackupImport(null);
+        await onRestoreFullData();
+      } else {
+        setImportStatus('Invalid backup file.');
+      }
+    } finally {
+      setIsImportingBackup(false);
     }
   };
 
@@ -1019,6 +1075,211 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Selective Backup Import Sheet */}
+      {pendingBackupImport && (
+        <div
+          onClick={() => !isImportingBackup && setPendingBackupImport(null)}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/85 backdrop-blur-sm p-3 pb-[max(16px,env(safe-area-inset-bottom))]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[430px] rounded-3xl border border-[#d4b26f]/30 bg-[#121217] p-5 shadow-2xl space-y-4 max-h-[88dvh] overflow-y-auto no-scrollbar"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-black text-white">Choose What to Restore</h3>
+                <p className="text-xs text-zinc-400 truncate max-w-[290px]">
+                  {pendingBackupImport.fileName}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isImportingBackup}
+                onClick={() => setPendingBackupImport(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/5 text-zinc-400 hover:text-white cursor-pointer"
+                aria-label="Close restore options"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Quick Presets */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playClickPop();
+                  setImportScope({
+                    includeWorkouts: true,
+                    includeBoxing: true,
+                    includeNutrition: false,
+                    includeRoutinesAndWalks: true,
+                    includeSettings: true,
+                  });
+                }}
+                className={`rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
+                  importScope.includeWorkouts && importScope.includeBoxing && !importScope.includeNutrition
+                    ? 'border-[#d4b26f] bg-[#d4b26f]/15 text-[#eed891]'
+                    : 'border-white/10 bg-[#181820] text-zinc-300 hover:text-white'
+                }`}
+              >
+                <div>Skip Nutrition</div>
+                <div className="text-[11px] font-normal text-zinc-400">Gym + Boxing + Logs</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playClickPop();
+                  setImportScope({
+                    includeWorkouts: true,
+                    includeBoxing: true,
+                    includeNutrition: true,
+                    includeRoutinesAndWalks: true,
+                    includeSettings: true,
+                  });
+                }}
+                className={`rounded-xl border px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
+                  importScope.includeWorkouts &&
+                  importScope.includeBoxing &&
+                  importScope.includeNutrition &&
+                  importScope.includeSettings
+                    ? 'border-[#d4b26f] bg-[#d4b26f]/15 text-[#eed891]'
+                    : 'border-white/10 bg-[#181820] text-zinc-300 hover:text-white'
+                }`}
+              >
+                <div>Full Backup</div>
+                <div className="text-[11px] font-normal text-zinc-400">Restore every section</div>
+              </button>
+            </div>
+
+            {/* Individual Checkboxes */}
+            <div className="space-y-2">
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#181820] p-3 cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-white">Gym Splits &amp; Workout Logs</div>
+                  <div className="text-xs text-zinc-400 tabular-nums">
+                    {pendingBackupImport.summary.workoutSystemsCount} splits ·{' '}
+                    {pendingBackupImport.summary.workoutLogsCount} workout logs
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={importScope.includeWorkouts}
+                  onChange={(e) =>
+                    setImportScope((prev) => ({ ...prev, includeWorkouts: e.target.checked }))
+                  }
+                  className="h-5 w-5 shrink-0 accent-[#d4b26f]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#181820] p-3 cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-white">Boxing Sessions &amp; Logs</div>
+                  <div className="text-xs text-zinc-400 tabular-nums">
+                    {pendingBackupImport.summary.boxingWorkoutsCount} templates ·{' '}
+                    {pendingBackupImport.summary.boxingLogsCount} boxing logs
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={importScope.includeBoxing}
+                  onChange={(e) =>
+                    setImportScope((prev) => ({ ...prev, includeBoxing: e.target.checked }))
+                  }
+                  className="h-5 w-5 shrink-0 accent-[#d4b26f]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/20 bg-[#181820] p-3 cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-white">Nutrition &amp; Meal Plans</div>
+                  <div className="text-xs text-zinc-400 tabular-nums">
+                    {pendingBackupImport.summary.mealSystemsCount} meal plans ·{' '}
+                    {pendingBackupImport.summary.nutritionLogsCount} logs · Keep off to protect new Nutrition board
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={importScope.includeNutrition}
+                  onChange={(e) =>
+                    setImportScope((prev) => ({ ...prev, includeNutrition: e.target.checked }))
+                  }
+                  className="h-5 w-5 shrink-0 accent-[#d4b26f]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#181820] p-3 cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-white">Walking &amp; Daily Routines</div>
+                  <div className="text-xs text-zinc-400 tabular-nums">
+                    {pendingBackupImport.summary.walkingSessionsCount} walks ·{' '}
+                    {pendingBackupImport.summary.dailyRoutinesCount} routines ·{' '}
+                    {pendingBackupImport.summary.routineLogsCount} logs
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={importScope.includeRoutinesAndWalks}
+                  onChange={(e) =>
+                    setImportScope((prev) => ({
+                      ...prev,
+                      includeRoutinesAndWalks: e.target.checked,
+                    }))
+                  }
+                  className="h-5 w-5 shrink-0 accent-[#d4b26f]"
+                />
+              </label>
+
+              <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#181820] p-3 cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-white">App Settings &amp; Theme</div>
+                  <div className="text-xs text-zinc-400">
+                    {pendingBackupImport.summary.hasSettings
+                      ? 'Theme, rest timers, weight unit, daily targets'
+                      : 'No settings in backup'}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={importScope.includeSettings}
+                  onChange={(e) =>
+                    setImportScope((prev) => ({ ...prev, includeSettings: e.target.checked }))
+                  }
+                  className="h-5 w-5 shrink-0 accent-[#d4b26f]"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isImportingBackup}
+                onClick={() => setPendingBackupImport(null)}
+                className="flex-1 rounded-xl border border-white/10 bg-[#181820] py-3 text-xs font-bold text-zinc-300 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  isImportingBackup ||
+                  (!importScope.includeWorkouts &&
+                    !importScope.includeBoxing &&
+                    !importScope.includeNutrition &&
+                    !importScope.includeRoutinesAndWalks &&
+                    !importScope.includeSettings)
+                }
+                onClick={handleConfirmSelectiveImport}
+                className="flex-[1.6] rounded-xl bg-[#d4b26f] py-3 text-xs font-black uppercase text-black hover:bg-[#e2c487] disabled:opacity-40 active:scale-95 transition cursor-pointer"
+              >
+                {isImportingBackup ? 'Restoring...' : 'Restore Selected Data'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

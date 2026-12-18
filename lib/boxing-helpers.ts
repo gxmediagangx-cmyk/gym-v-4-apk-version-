@@ -557,3 +557,89 @@ export function detectWorkAudioCue(params: {
 
   return null;
 }
+
+const LEGACY_DEFAULT_BOXING_EXTRA_IDS = new Set(['bdrill-fri-12']);
+
+function isStockDefaultBoxingDrillId(id: string): boolean {
+  return id.startsWith('bdrill-fri-') || id === 'bdrill-1793385155797-2eku';
+}
+
+/**
+ * Upgrades Default Friday Boxing (`boxing-solo-bag-footwork`) to the revised drill template
+ * while preserving user-entered weights/reps/notes/warnings on matching drill IDs and
+ * keeping Speed Boxing and custom boxing routines completely untouched.
+ */
+export function reconcileDefaultBoxingRoutineUpdate(
+  existing: BoxingWorkout[],
+  updatedDefaultTemplate: BoxingWorkout
+): {
+  workouts: BoxingWorkout[];
+  changed: boolean;
+} {
+  const defaultIdx = existing.findIndex((w) => w.id === DEFAULT_BOXING_WORKOUT_ID);
+  const clonedTemplate: BoxingWorkout = structuredClone(updatedDefaultTemplate);
+
+  if (defaultIdx === -1) {
+    return { workouts: existing, changed: false };
+  }
+
+  const prevWorkout = existing[defaultIdx];
+  const prevById = new Map(prevWorkout.drills.map((d) => [d.id, d]));
+
+  const mergedTemplateDrills = clonedTemplate.drills.map((templateDrill) => {
+    const prev = prevById.get(templateDrill.id);
+    if (!prev) return templateDrill;
+
+    const compatibleTracking =
+      (prev.trackingMode || 'time') === (templateDrill.trackingMode || 'time');
+
+    return {
+      ...templateDrill,
+      mode: prev.mode || templateDrill.mode,
+      notes: prev.notes || templateDrill.notes,
+      warning: prev.warning || templateDrill.warning,
+      defaultWeight: compatibleTracking ? (prev.defaultWeight ?? templateDrill.defaultWeight) : templateDrill.defaultWeight,
+      defaultReps: compatibleTracking ? (prev.defaultReps ?? templateDrill.defaultReps) : templateDrill.defaultReps,
+      rounds: templateDrill.rounds.map((tr) => {
+        const pr = prev.rounds.find((r) => r.roundNumber === tr.roundNumber);
+        if (!pr || !compatibleTracking) return tr;
+        return {
+          ...tr,
+          weight: pr.weight ?? tr.weight,
+          targetWeight: pr.targetWeight ?? tr.targetWeight,
+          reps: pr.reps ?? tr.reps,
+          targetReps: pr.targetReps ?? tr.targetReps,
+        };
+      }),
+    };
+  });
+
+  // Preserve any user-created custom drills that aren't legacy/stock IDs
+  const customUserDrills = prevWorkout.drills.filter(
+    (d) => !isStockDefaultBoxingDrillId(d.id) && !LEGACY_DEFAULT_BOXING_EXTRA_IDS.has(d.id)
+  );
+
+  // Insert custom drills cleanly before Cool-Down if present
+  const coolDownIdx = mergedTemplateDrills.findIndex((d) => d.id === 'bdrill-fri-14');
+  const finalDrills =
+    customUserDrills.length > 0 && coolDownIdx >= 0
+      ? [
+          ...mergedTemplateDrills.slice(0, coolDownIdx),
+          ...customUserDrills,
+          ...mergedTemplateDrills.slice(coolDownIdx),
+        ]
+      : [...mergedTemplateDrills, ...customUserDrills];
+
+  const updatedWorkout: BoxingWorkout = {
+    ...prevWorkout,
+    name: clonedTemplate.name,
+    description: clonedTemplate.description,
+    defaultRoundSeconds: clonedTemplate.defaultRoundSeconds,
+    defaultRestSeconds: clonedTemplate.defaultRestSeconds,
+    drills: finalDrills,
+  };
+
+  const nextWorkouts = existing.map((w, idx) => (idx === defaultIdx ? updatedWorkout : w));
+  return { workouts: nextWorkouts, changed: true };
+}
+

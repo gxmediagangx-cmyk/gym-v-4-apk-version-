@@ -10,11 +10,12 @@ import {
   Minus,
   ChevronUp,
   ChevronDown,
-  X,
-  EyeOff,
+  GripVertical,
+  LocateFixed,
 } from 'lucide-react';
 import { soundManager } from '@/lib/sound';
 import { useMounted } from '@/hooks/use-mounted';
+import { useDraggablePill } from '@/hooks/use-draggable-pill';
 
 const REST_TIMER_STORAGE_KEY = 'osama_rest_timer_state_v1';
 
@@ -72,6 +73,15 @@ export const RestTimer: React.FC<RestTimerProps> = ({
   const [setsRestVal, setSetsRestVal] = useState(restBetweenSetsSeconds);
   const [exercisesRestVal, setExercisesRestVal] = useState(restBetweenExercisesSeconds);
   const [hydratedFromStorage, setHydratedFromStorage] = useState(false);
+  const {
+    bindPillElement,
+    containerStyle: pillContainerStyle,
+    isDragging: isPillDragging,
+    hasCustomPosition: hasCustomPillPosition,
+    resetPosition: resetPillPosition,
+    shouldSuppressClick: shouldSuppressPillClick,
+    dragHandlers: pillDragHandlers,
+  } = useDraggablePill('osama_rest_timer_pill_pos_v1', 88);
 
   const prevSetsRestRef = React.useRef(restBetweenSetsSeconds);
   const prevExercisesRestRef = React.useRef(restBetweenExercisesSeconds);
@@ -93,7 +103,6 @@ export const RestTimer: React.FC<RestTimerProps> = ({
           if (typeof saved.setsRestVal === 'number') setSetsRestVal(saved.setsRestVal);
           if (typeof saved.exercisesRestVal === 'number') setExercisesRestVal(saved.exercisesRestVal);
           if (typeof saved.isMinimized === 'boolean') setIsMinimized(saved.isMinimized);
-          if (typeof saved.isHidden === 'boolean') setIsHidden(saved.isHidden);
 
           if (saved.isRunning && typeof saved.endTimestamp === 'number') {
             const remaining = Math.max(0, Math.ceil((saved.endTimestamp - Date.now()) / 1000));
@@ -101,17 +110,20 @@ export const RestTimer: React.FC<RestTimerProps> = ({
               setSecondsLeft(remaining);
               setEndTimestamp(saved.endTimestamp);
               setIsRunning(true);
+              setIsHidden(false);
               setHasCompletedRecently(false);
             } else {
               setSecondsLeft(0);
               setEndTimestamp(null);
               setIsRunning(false);
+              setIsHidden(false);
               setHasCompletedRecently(true);
             }
           } else {
             if (typeof saved.secondsLeft === 'number') setSecondsLeft(saved.secondsLeft);
             setEndTimestamp(null);
             setIsRunning(false);
+            setIsHidden(false);
             setHasCompletedRecently(Boolean(saved.hasCompletedRecently));
           }
         }
@@ -276,6 +288,7 @@ export const RestTimer: React.FC<RestTimerProps> = ({
     setEndTimestamp(computeEndTimestamp(valid));
     setTimerLabel('Set Rest');
     setIsRunning(true);
+    setIsHidden(false);
     setHasCompletedRecently(false);
     soundManager.playClickPop();
   };
@@ -288,11 +301,13 @@ export const RestTimer: React.FC<RestTimerProps> = ({
     setEndTimestamp(computeEndTimestamp(valid));
     setTimerLabel('Exercise Rest');
     setIsRunning(true);
+    setIsHidden(false);
     setHasCompletedRecently(false);
     soundManager.playClickPop();
   };
 
   const togglePause = () => {
+    setIsHidden(false);
     if (secondsLeft === 0) {
       const nextSecs = totalSeconds || setsRestVal || 90;
       setTotalSeconds(nextSecs);
@@ -314,6 +329,7 @@ export const RestTimer: React.FC<RestTimerProps> = ({
 
   const resetTimer = () => {
     const resetVal = totalSeconds || setsRestVal || 90;
+    setIsHidden(false);
     setEndTimestamp(null);
     setIsRunning(false);
     setSecondsLeft(resetVal);
@@ -323,6 +339,7 @@ export const RestTimer: React.FC<RestTimerProps> = ({
 
   const adjustSeconds = (delta: number) => {
     const next = Math.max(5, (secondsLeft > 0 ? secondsLeft : totalSeconds) + delta);
+    setIsHidden(false);
     if (isRunning) {
       setEndTimestamp(Date.now() + next * 1000);
     }
@@ -343,55 +360,57 @@ export const RestTimer: React.FC<RestTimerProps> = ({
     return null;
   }
 
-  // MINIMIZED FLOATING PILL (Only shown when timer is actively running or just completed, and not dismissed/hidden)
+  // MINIMIZED FLOATING PILL (Only shown when timer is actively running or just completed)
   if (isMinimized) {
     if (isHidden || (!isRunning && !hasCompletedRecently)) {
       return null;
     }
 
     return (
-      <div className="fixed bottom-[calc(82px+env(safe-area-inset-bottom))] left-0 right-0 z-40 pointer-events-none">
-        <div className="mx-auto flex max-w-[430px] items-center justify-end gap-1.5 px-3.5">
-          <button
-            type="button"
-            onClick={() => {
+      <div
+        ref={bindPillElement}
+        style={pillContainerStyle}
+        className="z-40 select-none"
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          {...pillDragHandlers}
+          onClick={() => {
+            if (shouldSuppressPillClick()) return;
+            setIsMinimized(false);
+            setIsHidden(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
               setIsMinimized(false);
               setIsHidden(false);
-            }}
-            className={`pointer-events-auto flex min-h-[46px] items-center gap-2 rounded-full border px-4 py-2.5 shadow-2xl backdrop-blur-2xl transition-all active:scale-95 touch-manipulation cursor-pointer ${
-              hasCompletedRecently
-                ? 'border-[#d4b26f] bg-[#d4b26f]/25 text-[#eed891] animate-pulse ring-2 ring-[#d4b26f]/30'
-                : 'border-[#d4b26f]/50 bg-[#14141a]/95 text-white ring-1 ring-[#d4b26f]/20'
-            }`}
-            title="Open rest timer console"
-          >
-            <div className="relative flex items-center justify-center">
-              <Timer className="w-4 h-4 text-[#d4b26f]" />
-              {isRunning && (
-                <span className="absolute -top-1 -right-1 flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#d4b26f] opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-[#d4b26f]" />
-                </span>
-              )}
-            </div>
-            <span className="font-mono text-xs font-bold tracking-wider">
-              {hasCompletedRecently ? 'READY!' : formatTime(secondsLeft)}
-            </span>
-            <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              soundManager.playClickPop();
-              setIsHidden(true);
-            }}
-            className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#14141a]/95 text-zinc-400 hover:text-white hover:border-white/30 shadow-xl backdrop-blur-2xl active:scale-90 transition touch-manipulation cursor-pointer"
-            title="Hide floating timer pill"
-            aria-label="Hide floating timer pill"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+            }
+          }}
+          className={`flex min-h-[46px] items-center gap-2 rounded-full border px-3.5 py-2.5 shadow-2xl backdrop-blur-2xl transition-shadow touch-none cursor-grab active:cursor-grabbing ${
+            isPillDragging ? 'scale-105 ring-2 ring-[#eed891]/60' : 'active:scale-95'
+          } ${
+            hasCompletedRecently
+              ? 'border-[#d4b26f] bg-[#d4b26f]/25 text-[#eed891] animate-pulse ring-2 ring-[#d4b26f]/30'
+              : 'border-[#d4b26f]/50 bg-[#14141a]/95 text-white ring-1 ring-[#d4b26f]/20'
+          }`}
+          title="Drag to move anywhere · Tap to open rest timer"
+        >
+          <GripVertical className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+          <div className="relative flex items-center justify-center shrink-0">
+            <Timer className="w-4 h-4 text-[#d4b26f]" />
+            {isRunning && (
+              <span className="absolute -top-1 -right-1 flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#d4b26f] opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-[#d4b26f]" />
+              </span>
+            )}
+          </div>
+          <span className="font-mono text-xs font-bold tracking-wider">
+            {hasCompletedRecently ? 'READY!' : formatTime(secondsLeft)}
+          </span>
+          <ChevronUp className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
         </div>
       </div>
     );
@@ -437,24 +456,28 @@ export const RestTimer: React.FC<RestTimerProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {hasCustomPillPosition && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playClickPop();
+                    resetPillPosition();
+                  }}
+                  className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#1a1a24] px-2.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white active:scale-95 transition cursor-pointer"
+                  title="Snap floating pill back to default corner"
+                >
+                  <LocateFixed className="w-3.5 h-3.5 text-[#d4b26f]" />
+                  <span>Reset Pos</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
-                  soundManager.playClickPop();
-                  setIsHidden(true);
+                  setIsHidden(false);
                   setIsMinimized(true);
                 }}
-                className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#1a1a24] px-2.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white active:scale-95 transition cursor-pointer"
-                title="Hide floating pill completely"
-              >
-                <EyeOff className="w-3.5 h-3.5" />
-                <span>Hide</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsMinimized(true)}
                 className="flex items-center gap-1 rounded-xl bg-zinc-800 px-2.5 py-1.5 text-xs font-bold text-zinc-200 hover:text-white active:scale-95 transition cursor-pointer"
-                title="Minimize to floating pill"
+                title="Minimize to draggable floating pill"
               >
                 <span>Pill</span>
                 <ChevronDown className="w-3.5 h-3.5" />

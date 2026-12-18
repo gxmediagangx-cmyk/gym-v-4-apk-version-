@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildQuickSchedulePresetsForSystem,
   computeActiveMomentumStreak,
+  computeExerciseStreakAnalytics,
   computeWeeklyActivitySummary,
   formatExerciseSavedSnapshot,
   getActiveExercisesForDay,
@@ -10,10 +12,15 @@ import {
   getRecommendedNextDay,
   getSessionVibeDisplay,
   getShortVariationLabel,
+  mergeUpdatedWorkoutTemplatePreservingProgress,
+  resolveWeeklyScheduleForSystem,
   setExerciseDisabledState,
+  shiftWeeklySchedule,
   shouldSuggestBackup,
-} from './training-helpers';
-import { CompletedSessionLog, Exercise, WorkoutDay, WorkoutSystem } from './types';
+  summarizeWeeklySchedule,
+  swapWeeklyScheduleSlots,
+} from './training-helpers.ts';
+import type { CompletedSessionLog, Exercise, WorkoutDay, WorkoutSystem } from './types.ts';
 
 function makeWorkoutLog(id: string, dayId: string, dayTitle: string, completedAt: string, variant?: 'session1' | 'session2'): CompletedSessionLog {
   return {
@@ -280,3 +287,276 @@ test('per-day disabled exercises stay strictly scoped to their day and preserve 
     'S1'
   );
 });
+
+test('computeExerciseStreakAnalytics preserves streak across rest days and resets after 7 days with zero exercise logs', () => {
+  // Active training run: Nov 10 (Gym), Nov 13 (Boxing), Nov 17 (Gym), Nov 21 (Gym), Nov 23 (Boxing)
+  // Max gap = 4 days (<= 7d), evaluated on Nov 24 (1 day since last session)
+  const activeResult = computeExerciseStreakAnalytics({
+    todayDateKey: '2026-11-24',
+    workoutLogs: [
+      makeWorkoutLog('w1', 'd1', 'Chest', '2026-11-10T18:00:00'),
+      makeWorkoutLog('w2', 'd2', 'Arms', '2026-11-17T18:00:00'),
+      makeWorkoutLog('w3', 'd3', 'Legs', '2026-11-21T18:00:00'),
+    ],
+    boxingLogs: [
+      {
+        id: 'b1',
+        workoutId: 'bx-1',
+        workoutName: 'Default Boxing',
+        mode: 'solo',
+        completedAt: '2026-11-13T19:00:00',
+        durationMinutes: 40,
+        totalRoundsCompleted: 8,
+        totalDrillsCompleted: 4,
+        drills: [],
+      },
+      {
+        id: 'b2',
+        workoutId: 'bx-2',
+        workoutName: 'Speed Boxing',
+        mode: 'solo',
+        completedAt: '2026-11-23T19:00:00',
+        durationMinutes: 35,
+        totalRoundsCompleted: 6,
+        totalDrillsCompleted: 3,
+        drills: [],
+      },
+    ],
+  });
+
+  assert.equal(activeResult.isStreakActive, true);
+  assert.equal(activeResult.wasResetByInactivity, false);
+  assert.equal(activeResult.daysSinceLastExercise, 1);
+  assert.equal(activeResult.daysUntilReset, 6);
+  assert.equal(activeResult.currentStreakSessions, 5);
+  assert.equal(activeResult.currentRunDays, 14);
+  assert.equal(activeResult.currentStreakWeeks, 2);
+  assert.equal(activeResult.weeklySeries.length, 12);
+  assert.equal(activeResult.heatmapDays.length, 84);
+
+  // Now evaluate 8 days after the Nov 23 boxing log (7 full days Dec 24..30 missed -> Dec 1 arrived with 0 exercise logs)
+  // Even if a walk/meal happened yesterday, streak MUST reset to 0 because a week passed without exercise logs!
+  const resetResult = computeExerciseStreakAnalytics({
+    todayDateKey: '2026-12-01',
+    workoutLogs: [makeWorkoutLog('w-old', 'd1', 'Chest', '2026-11-17T18:00:00')],
+    boxingLogs: [
+      {
+        id: 'b-old',
+        workoutId: 'bx-1',
+        workoutName: 'Default Boxing',
+        mode: 'solo',
+        completedAt: '2026-11-23T19:00:00',
+        durationMinutes: 35,
+        totalRoundsCompleted: 6,
+        totalDrillsCompleted: 3,
+        drills: [],
+      },
+    ],
+  });
+
+  assert.equal(resetResult.isStreakActive, false);
+  assert.equal(resetResult.wasResetByInactivity, true);
+  assert.equal(resetResult.daysSinceLastExercise, 8);
+  assert.equal(resetResult.daysUntilReset, null);
+  assert.equal(resetResult.currentRunDays, 0);
+  assert.equal(resetResult.currentStreakWeeks, 0);
+  assert.equal(resetResult.currentStreakSessions, 0);
+  // All-time best run is preserved for the history graph
+  assert.equal(resetResult.bestRunDays, 7);
+  assert.equal(resetResult.bestStreakSessions, 2);
+
+  // And computeActiveMomentumStreak resets daily streak when >7 days pass without exercise
+  const momentumAfterWeekOff = computeActiveMomentumStreak({
+    todayDateKey: '2026-12-01',
+    workoutLogs: [makeWorkoutLog('w-old', 'd1', 'Chest', '2026-11-23T19:00:00')],
+    walkingSessions: [
+      {
+        id: 'wk-yest',
+        date: '2026-11-30',
+        time: '09:00',
+        label: 'Walk',
+        durationMinutes: 20,
+        steps: 3000,
+        distanceKm: 2.1,
+      },
+    ],
+  });
+  assert.equal(momentumAfterWeekOff.exerciseResetTriggered, true);
+  assert.equal(momentumAfterWeekOff.streakDays, 0);
+});
+
+test('weekly schedule helpers resolve defaults, shift/swap assignments across fixed weekdays, and summarize splits', () => {
+  const highIntensitySys: WorkoutSystem = {
+    id: 'system-aesthetic-4day',
+    name: 'High Intensity',
+    description: '',
+    isCurrent: true,
+    createdAt: '2026-01-01',
+    days: [
+      { id: 'day-chest-back', title: 'Day 1: Chest & Back', order: 1, hasVariations: true, exercises: [] },
+      { id: 'day-shoulders-arms', title: 'Day 2: Arms & Shoulders', order: 2, hasVariations: true, exercises: [] },
+      { id: 'day-legs-abs', title: 'Day 3: Legs & Abs', order: 3, hasVariations: false, exercises: [] },
+    ],
+  };
+
+  const defaultSlots = resolveWeeklyScheduleForSystem(highIntensitySys);
+  assert.equal(defaultSlots.length, 7);
+  assert.deepEqual(
+    defaultSlots.map((s) => s.dayLabel),
+    ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  );
+  assert.equal(defaultSlots[0].tag, 'Chest A');
+  assert.equal(defaultSlots[0].linkedDayId, 'day-chest-back');
+  assert.equal(defaultSlots[0].linkedVariant, 'session1');
+  assert.equal(defaultSlots[5].tag, 'Boxing');
+  assert.equal(defaultSlots[6].tag, 'Rest');
+  assert.equal(summarizeWeeklySchedule(defaultSlots), '5 Gym • 1 Boxing • 1 Rest');
+
+  // Shift forward by +1 day (e.g. returning Monday instead of Sunday):
+  // Weekday headers stay Sun..Sat while tags/links shift 1 slot right
+  const shiftedForward = shiftWeeklySchedule(defaultSlots, 1);
+  assert.deepEqual(
+    shiftedForward.map((s) => s.dayLabel),
+    ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+  );
+  assert.equal(shiftedForward[0].tag, 'Rest');
+  assert.equal(shiftedForward[1].tag, 'Chest A');
+  assert.equal(shiftedForward[1].linkedDayId, 'day-chest-back');
+  assert.equal(shiftedForward[6].tag, 'Boxing');
+
+  // Shift backward by -1 restores original assignments
+  const shiftedBack = shiftWeeklySchedule(shiftedForward, -1);
+  assert.deepEqual(
+    shiftedBack.map((s) => s.tag),
+    defaultSlots.map((s) => s.tag)
+  );
+
+  // Swap Monday (index 1) and Thursday (index 4)
+  const swapped = swapWeeklyScheduleSlots(defaultSlots, 1, 4);
+  assert.equal(swapped[1].dayLabel, 'Mon');
+  assert.equal(swapped[1].tag, 'Arms B*');
+  assert.equal(swapped[4].dayLabel, 'Thu');
+  assert.equal(swapped[4].tag, 'Arms A');
+
+  // Auto-generate 7-day layout + quick presets for non-default splits (e.g. Low-Intensity)
+  const lowIntensitySys: WorkoutSystem = {
+    id: 'system-low-intensity',
+    name: 'Low Intensity Osama',
+    description: '',
+    isCurrent: false,
+    createdAt: '2026-01-01',
+    days: [
+      { id: 'd-push', title: 'Day 1: Push', order: 1, hasVariations: false, exercises: [] },
+      { id: 'd-pull', title: 'Day 2: Pull', order: 2, hasVariations: false, exercises: [] },
+      { id: 'd-legs', title: 'Day 3: Legs', order: 3, hasVariations: false, exercises: [] },
+    ],
+  };
+
+  const lowSlots = resolveWeeklyScheduleForSystem(lowIntensitySys);
+  assert.equal(lowSlots.length, 7);
+  assert.equal(lowSlots[0].tag, 'Push');
+  assert.equal(lowSlots[2].tag, 'Pull');
+  assert.equal(lowSlots[4].tag, 'Legs');
+  assert.equal(lowSlots[5].tag, 'Boxing');
+  assert.equal(summarizeWeeklySchedule(lowSlots), '3 Gym • 1 Boxing • 3 Rest');
+
+  const presets = buildQuickSchedulePresetsForSystem(highIntensitySys);
+  assert.ok(presets.some((p) => p.tag === 'Chest A' && p.linkedVariant === 'session1'));
+  assert.ok(presets.some((p) => p.tag === 'Chest B' && p.linkedVariant === 'session2'));
+  assert.ok(presets.some((p) => p.tag === 'Boxing'));
+  assert.ok(presets.some((p) => p.tag === 'Speed Box'));
+  assert.ok(presets.some((p) => p.tag === 'Rest'));
+});
+
+test('mergeUpdatedWorkoutTemplatePreservingProgress updates order/cues/replacements while keeping saved weights on matching IDs', () => {
+  const existing: WorkoutSystem = {
+    id: 'system-low-intensity-osama',
+    name: 'Low Intensity Osama',
+    description: 'Old',
+    isCurrent: true,
+    createdAt: '2026-12-13',
+    weeklySummary: 'Custom Note',
+    days: [
+      {
+        id: 'day-low-legs-abs',
+        title: 'Legs & Abs',
+        order: 3,
+        exercises: [
+          {
+            id: 'ex-low-la-2-leg-press',
+            name: 'Leg Press',
+            category: 'legs',
+            targetSets: 3,
+            targetReps: 10,
+            defaultWeight: 120,
+            notes: 'Seat pin 3',
+            sets: [{ id: 's1', setNumber: 1, weight: 120, reps: 10, completed: false }],
+          },
+          {
+            id: 'ex-low-la-4-bulgarian-split-squat',
+            name: 'Bulgarian Split Squat',
+            category: 'legs',
+            targetSets: 3,
+            targetReps: 10,
+            defaultWeight: 20,
+            sets: [{ id: 's2', setNumber: 1, weight: 20, reps: 10, completed: false }],
+          },
+        ],
+      },
+    ],
+  };
+
+  const updatedTemplate: WorkoutSystem = {
+    id: 'system-low-intensity-osama',
+    name: 'Low Intensity Osama',
+    description: 'Updated',
+    isCurrent: false,
+    createdAt: '2026-12-13',
+    days: [
+      {
+        id: 'day-low-legs-abs',
+        title: 'Legs & Abs',
+        order: 3,
+        exercises: [
+          {
+            id: 'ex-low-la-2-leg-press',
+            name: 'Leg Press',
+            category: 'legs',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            cues: 'Controlled full depth',
+            sets: [],
+          },
+          {
+            id: 'ex-low-la-4-squats-on-rack',
+            name: 'Squats on Rack',
+            category: 'legs',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            cues: 'Controlled rack squats',
+            sets: [],
+          },
+        ],
+      },
+    ],
+  };
+
+  const merged = mergeUpdatedWorkoutTemplatePreservingProgress(existing, updatedTemplate);
+  assert.equal(merged.isCurrent, true);
+  assert.equal(merged.weeklySummary, 'Custom Note');
+  const mergedExs = merged.days[0].exercises;
+  assert.deepEqual(
+    mergedExs.map((e) => e.id),
+    ['ex-low-la-2-leg-press', 'ex-low-la-4-squats-on-rack']
+  );
+  assert.equal(mergedExs[0].defaultWeight, 120);
+  assert.equal(mergedExs[0].sets.length, 1);
+  assert.equal(mergedExs[0].notes, 'Seat pin 3');
+  assert.equal(mergedExs[0].cues, 'Controlled full depth');
+  assert.equal(mergedExs[1].name, 'Squats on Rack');
+  assert.equal(mergedExs[1].defaultWeight, 0);
+});
+
+

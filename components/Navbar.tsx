@@ -15,6 +15,10 @@ interface NavbarProps {
   onOpenTimer?: () => void;
   streakDays?: number;
   activeDaysLast7?: number;
+  exerciseResetTriggered?: boolean;
+  exerciseStreakWeeks?: number;
+  exerciseStreakSessions?: number;
+  onOpenStreaks?: () => void;
   activeSessionDuration?: string;
   currentThemeId?: AppThemeId;
   onSelectTheme?: (themeId: AppThemeId) => void;
@@ -30,6 +34,10 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenTimer,
   streakDays = 0,
   activeDaysLast7,
+  exerciseResetTriggered = false,
+  exerciseStreakWeeks = 0,
+  exerciseStreakSessions = 0,
+  onOpenStreaks,
   activeSessionDuration,
   currentThemeId = 'gold',
   onSelectTheme,
@@ -78,23 +86,43 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 mt-1 min-w-0">
-              <span
-                className="flex items-center gap-1 text-[#d4b26f] font-semibold min-w-0 truncate"
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playClickPop();
+                  onOpenStreaks?.();
+                }}
+                className={`flex items-center gap-1 font-semibold min-w-0 truncate rounded-md px-1 -ml-1 py-0.5 transition active:scale-95 cursor-pointer touch-manipulation ${
+                  exerciseResetTriggered
+                    ? 'text-amber-300 hover:bg-amber-500/10'
+                    : 'text-[#d4b26f] hover:bg-[#d4b26f]/10'
+                }`}
                 title={
-                  activeDaysLast7 !== undefined
-                    ? `${streakDays}d active streak • ${activeDaysLast7}/7 active days this week (Gym, Boxing, Walks, Routines, Meals)`
-                    : `${streakDays}d Streak`
+                  exerciseResetTriggered
+                    ? 'Exercise streak reset after 7+ days without Gym or Boxing — tap to view Streaks & Graph'
+                    : activeDaysLast7 !== undefined
+                    ? `${streakDays}d active streak • ${activeDaysLast7}/7 active days this week — tap to view Streaks & Graph`
+                    : `${streakDays}d Streak — tap to view Streaks & Graph`
                 }
+                aria-label="Open Streaks and Activity Graph"
               >
-                <Flame className="w-3 h-3 fill-[#d4b26f] stroke-none shrink-0" />
-                <span className="truncate">
-                  {streakDays > 0
+                <Flame
+                  className={`w-3 h-3 stroke-none shrink-0 ${
+                    exerciseResetTriggered ? 'fill-amber-400' : 'fill-[#d4b26f]'
+                  }`}
+                />
+                <span className="truncate tabular-nums">
+                  {exerciseResetTriggered
+                    ? 'Reset (7d+)'
+                    : streakDays > 0
                     ? `${streakDays}d Streak`
+                    : exerciseStreakSessions > 0
+                    ? `${exerciseStreakWeeks > 0 ? `${exerciseStreakWeeks}w` : `${exerciseStreakSessions}x`} Streak`
                     : activeDaysLast7 !== undefined && activeDaysLast7 > 0
                     ? `${activeDaysLast7}/7d Active`
                     : 'Ready Today'}
                 </span>
-              </span>
+              </button>
               {activeSessionDuration && (
                 <>
                   <span className="text-zinc-600 shrink-0">·</span>

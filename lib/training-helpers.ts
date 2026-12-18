@@ -1,4 +1,4 @@
-import {
+import type {
   CompletedBoxingLog,
   CompletedNutritionLog,
   CompletedRoutineLog,
@@ -7,21 +7,94 @@ import {
   ExerciseVariant,
   SessionVibe,
   WalkingSession,
+  WeeklyScheduleColor,
+  WeeklyScheduleSlot,
+  WeekdayKey,
   WorkoutDay,
   WorkoutSystem,
-} from './types';
-import { getTodayDateKey, toLocalDateKey } from './export-ai';
+} from './types.ts';
+import { getTodayDateKey, toLocalDateKey } from './export-ai.ts';
+
+export const EXERCISE_STREAK_RESET_DAYS = 7;
 
 export interface ActiveMomentumSummary {
   streakDays: number;
   activeDaysLast7: number;
   isTodayActive: boolean;
+  exerciseResetTriggered: boolean;
+  daysSinceLastExercise: number | null;
   last7Days: {
     dateKey: string;
     label: string;
     active: boolean;
     modalities: string[];
   }[];
+}
+
+export interface ExerciseStreakRun {
+  startDateKey: string;
+  endDateKey: string;
+  spanDays: number;
+  weeksCount: number;
+  sessionsCount: number;
+  gymCount: number;
+  boxingCount: number;
+  activeDayKeys: string[];
+  isCurrent: boolean;
+  endedByInactivity: boolean;
+}
+
+export interface WeeklyStreakPoint {
+  weekIndex: number;
+  label: string;
+  rangeLabel: string;
+  startDateKey: string;
+  endDateKey: string;
+  gymCount: number;
+  boxingCount: number;
+  totalSessions: number;
+  activeExerciseDays: number;
+  totalMinutes: number;
+  totalVolume: number;
+  hasExercise: boolean;
+  /** True when zero exercise sessions occurred across this full 7-day window */
+  isResetWeek: boolean;
+}
+
+export interface DailyHeatmapCell {
+  dateKey: string;
+  weekdayShort: string;
+  gymCount: number;
+  boxingCount: number;
+  exerciseCount: number;
+  walkCount: number;
+  routineCompleted: boolean;
+  nutritionLogged: boolean;
+  totalMinutes: number;
+  totalVolume: number;
+  isToday: boolean;
+}
+
+export interface ExerciseStreakAnalytics {
+  todayDateKey: string;
+  isStreakActive: boolean;
+  wasResetByInactivity: boolean;
+  lastExerciseDateKey: string | null;
+  daysSinceLastExercise: number | null;
+  daysUntilReset: number | null;
+  currentRunDays: number;
+  currentStreakWeeks: number;
+  currentStreakSessions: number;
+  currentStreakGymCount: number;
+  currentStreakBoxingCount: number;
+  bestRunDays: number;
+  bestStreakWeeks: number;
+  bestStreakSessions: number;
+  totalExerciseSessions: number;
+  totalExerciseDays: number;
+  weeklySeries: WeeklyStreakPoint[];
+  heatmapDays: DailyHeatmapCell[];
+  runs: ExerciseStreakRun[];
 }
 
 export interface WeeklyActivitySummary {
@@ -120,9 +193,259 @@ function collectActiveDayModalities(params: {
 }
 
 /**
- * Computes non-punishing "Active Momentum Streak" across ALL fitness activities:
+ * Computes full Exercise Streak analytics (Gym + Boxing) with a strict 7-day
+ * inactivity reset rule:
+ * - Rest days inside an active training week do NOT break your streak.
+ * - If more than 7 calendar days pass without ANY exercise log (meaning 7 full
+ *   days elapsed with zero Gym or Boxing sessions logged), the active streak resets to 0.
+ */
+export function computeExerciseStreakAnalytics(params: {
+  workoutLogs: CompletedSessionLog[];
+  boxingLogs?: CompletedBoxingLog[];
+  nutritionLogs?: CompletedNutritionLog[];
+  routineLogs?: CompletedRoutineLog[];
+  walkingSessions?: WalkingSession[];
+  todayDateKey?: string;
+  weeksToShow?: number;
+}): ExerciseStreakAnalytics {
+  const todayKey = params.todayDateKey || getTodayDateKey();
+  const weeksToShow = Math.max(4, params.weeksToShow ?? 12);
+
+  interface DayExerciseBucket {
+    gymCount: number;
+    boxingCount: number;
+    totalMinutes: number;
+    totalVolume: number;
+  }
+
+  const exerciseByDay = new Map<string, DayExerciseBucket>();
+  const ensureDay = (key: string): DayExerciseBucket => {
+    const existing = exerciseByDay.get(key);
+    if (existing) return existing;
+    const fresh: DayExerciseBucket = {
+      gymCount: 0,
+      boxingCount: 0,
+      totalMinutes: 0,
+      totalVolume: 0,
+    };
+    exerciseByDay.set(key, fresh);
+    return fresh;
+  };
+
+  for (const log of params.workoutLogs) {
+    const key = toLocalDateKey(log.completedAt);
+    if (!key) continue;
+    const bucket = ensureDay(key);
+    bucket.gymCount += 1;
+    bucket.totalMinutes += log.durationMinutes || 0;
+    bucket.totalVolume += log.totalVolume || 0;
+  }
+
+  for (const blog of params.boxingLogs || []) {
+    const key = toLocalDateKey(blog.completedAt);
+    if (!key) continue;
+    const bucket = ensureDay(key);
+    bucket.boxingCount += 1;
+    bucket.totalMinutes += blog.durationMinutes || 0;
+  }
+
+  const sortedExerciseDays = Array.from(exerciseByDay.keys()).sort((a, b) => a.localeCompare(b));
+  const lastExerciseDateKey =
+    sortedExerciseDays.length > 0 ? sortedExerciseDays[sortedExerciseDays.length - 1] : null;
+  const daysSinceLastExercise = lastExerciseDateKey
+    ? Math.max(0, diffDaysBetweenKeys(lastExerciseDateKey, todayKey))
+    : null;
+
+  // More than 7 days since last exercise log = a full 7-day week passed with zero exercise logs -> reset
+  const isWithinGraceWindow =
+    daysSinceLastExercise !== null && daysSinceLastExercise <= EXERCISE_STREAK_RESET_DAYS;
+  const wasResetByInactivity =
+    daysSinceLastExercise !== null && daysSinceLastExercise > EXERCISE_STREAK_RESET_DAYS;
+
+  // Group exercise days into contiguous streak runs (reset whenever gap > 7 days)
+  const rawRuns: ExerciseStreakRun[] = [];
+  let currentGroup: string[] = [];
+
+  const finalizeGroup = (group: string[], isLatestGroup: boolean) => {
+    if (group.length === 0) return;
+    const startDateKey = group[0];
+    const endDateKey = group[group.length - 1];
+    const spanDays = Math.max(1, diffDaysBetweenKeys(startDateKey, endDateKey) + 1);
+    const weeksCount = Math.max(1, Math.ceil(spanDays / EXERCISE_STREAK_RESET_DAYS));
+
+    let gymCount = 0;
+    let boxingCount = 0;
+    for (const dayKey of group) {
+      const b = exerciseByDay.get(dayKey);
+      if (b) {
+        gymCount += b.gymCount;
+        boxingCount += b.boxingCount;
+      }
+    }
+
+    const isCurrent = isLatestGroup && isWithinGraceWindow;
+    rawRuns.push({
+      startDateKey,
+      endDateKey,
+      spanDays,
+      weeksCount,
+      sessionsCount: gymCount + boxingCount,
+      gymCount,
+      boxingCount,
+      activeDayKeys: group,
+      isCurrent,
+      endedByInactivity: !isCurrent,
+    });
+  };
+
+  for (let i = 0; i < sortedExerciseDays.length; i += 1) {
+    const dayKey = sortedExerciseDays[i];
+    if (currentGroup.length === 0) {
+      currentGroup = [dayKey];
+    } else {
+      const prevKey = currentGroup[currentGroup.length - 1];
+      const gap = diffDaysBetweenKeys(prevKey, dayKey);
+      if (gap <= EXERCISE_STREAK_RESET_DAYS) {
+        currentGroup.push(dayKey);
+      } else {
+        finalizeGroup(currentGroup, false);
+        currentGroup = [dayKey];
+      }
+    }
+  }
+  finalizeGroup(currentGroup, true);
+
+  const activeRun = rawRuns.find((r) => r.isCurrent) || null;
+  const bestRunDays = rawRuns.reduce((max, r) => Math.max(max, r.spanDays), 0);
+  const bestStreakWeeks = rawRuns.reduce((max, r) => Math.max(max, r.weeksCount), 0);
+  const bestStreakSessions = rawRuns.reduce((max, r) => Math.max(max, r.sessionsCount), 0);
+
+  // Build trailing rolling 7-day buckets ending todayKey for the weekly bar/trend graph
+  const formatShortRangeDate = (dateKey: string) => {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    if (!y || !m || !d) return dateKey;
+    return `${m}/${d}`;
+  };
+
+  const weeklySeries: WeeklyStreakPoint[] = [];
+  for (let w = weeksToShow - 1; w >= 0; w -= 1) {
+    const endOffset = -(w * 7);
+    const startOffset = endOffset - 6;
+    const startDateKey = shiftDateKey(todayKey, startOffset);
+    const endDateKey = shiftDateKey(todayKey, endOffset);
+
+    let gymCount = 0;
+    let boxingCount = 0;
+    let activeExerciseDays = 0;
+    let totalMinutes = 0;
+    let totalVolume = 0;
+
+    for (let dOffset = startOffset; dOffset <= endOffset; dOffset += 1) {
+      const dk = shiftDateKey(todayKey, dOffset);
+      const b = exerciseByDay.get(dk);
+      if (b) {
+        gymCount += b.gymCount;
+        boxingCount += b.boxingCount;
+        activeExerciseDays += 1;
+        totalMinutes += b.totalMinutes;
+        totalVolume += b.totalVolume;
+      }
+    }
+
+    const totalSessions = gymCount + boxingCount;
+    weeklySeries.push({
+      weekIndex: weeksToShow - 1 - w,
+      label: w === 0 ? 'This Wk' : `${w}w ago`,
+      rangeLabel: `${formatShortRangeDate(startDateKey)}–${formatShortRangeDate(endDateKey)}`,
+      startDateKey,
+      endDateKey,
+      gymCount,
+      boxingCount,
+      totalSessions,
+      activeExerciseDays,
+      totalMinutes,
+      totalVolume,
+      hasExercise: totalSessions > 0,
+      isResetWeek: totalSessions === 0,
+    });
+  }
+
+  // Build 84-day (12 weeks × 7 days) daily heatmap aligned ending at todayKey
+  const walkDays = new Set<string>();
+  (params.walkingSessions || []).forEach((w) => {
+    if (w.date) walkDays.add(w.date);
+  });
+  const routineDays = new Set<string>();
+  (params.routineLogs || []).forEach((r) => {
+    if (
+      r.morningCompletedCount > 0 ||
+      r.nightCompletedCount > 0 ||
+      (r.handGripReps || 0) > 0
+    ) {
+      routineDays.add(r.date);
+    }
+  });
+  const nutritionDays = new Set<string>();
+  (params.nutritionLogs || []).forEach((n) => {
+    if (n.date) nutritionDays.add(n.date);
+  });
+
+  const totalHeatmapDays = weeksToShow * 7;
+  const heatmapDays: DailyHeatmapCell[] = [];
+  for (let offset = -(totalHeatmapDays - 1); offset <= 0; offset += 1) {
+    const dk = shiftDateKey(todayKey, offset);
+    const b = exerciseByDay.get(dk);
+    const gymCount = b?.gymCount || 0;
+    const boxingCount = b?.boxingCount || 0;
+    heatmapDays.push({
+      dateKey: dk,
+      weekdayShort: getShortWeekday(dk),
+      gymCount,
+      boxingCount,
+      exerciseCount: gymCount + boxingCount,
+      walkCount: walkDays.has(dk) ? 1 : 0,
+      routineCompleted: routineDays.has(dk),
+      nutritionLogged: nutritionDays.has(dk),
+      totalMinutes: b?.totalMinutes || 0,
+      totalVolume: b?.totalVolume || 0,
+      isToday: dk === todayKey,
+    });
+  }
+
+  const totalExerciseSessions =
+    params.workoutLogs.length + (params.boxingLogs || []).length;
+
+  return {
+    todayDateKey: todayKey,
+    isStreakActive: Boolean(activeRun),
+    wasResetByInactivity,
+    lastExerciseDateKey,
+    daysSinceLastExercise,
+    daysUntilReset:
+      isWithinGraceWindow && daysSinceLastExercise !== null
+        ? Math.max(0, EXERCISE_STREAK_RESET_DAYS - daysSinceLastExercise)
+        : null,
+    currentRunDays: activeRun ? activeRun.spanDays : 0,
+    currentStreakWeeks: activeRun ? activeRun.weeksCount : 0,
+    currentStreakSessions: activeRun ? activeRun.sessionsCount : 0,
+    currentStreakGymCount: activeRun ? activeRun.gymCount : 0,
+    currentStreakBoxingCount: activeRun ? activeRun.boxingCount : 0,
+    bestRunDays,
+    bestStreakWeeks,
+    bestStreakSessions,
+    totalExerciseSessions,
+    totalExerciseDays: sortedExerciseDays.length,
+    weeklySeries,
+    heatmapDays,
+    runs: [...rawRuns].reverse(),
+  };
+}
+
+/**
+ * Computes "Active Momentum Streak" across ALL fitness activities:
  * Gym workouts, boxing rounds, daily walks, saved nutrition days, and routines.
- * Uses the app's 5:00 AM rollover boundary cleanly.
+ * Automatically resets to 0 if a full week (7+ days) has passed without any
+ * Gym or Boxing exercise log.
  */
 export function computeActiveMomentumStreak(params: {
   workoutLogs: CompletedSessionLog[];
@@ -136,6 +459,12 @@ export function computeActiveMomentumStreak(params: {
   const yesterdayKey = shiftDateKey(todayKey, -1);
   const activeMap = collectActiveDayModalities(params);
 
+  const exerciseAnalytics = computeExerciseStreakAnalytics({
+    workoutLogs: params.workoutLogs,
+    boxingLogs: params.boxingLogs,
+    todayDateKey: todayKey,
+  });
+
   const isTodayActive = activeMap.has(todayKey);
   const isYesterdayActive = activeMap.has(yesterdayKey);
 
@@ -145,6 +474,11 @@ export function computeActiveMomentumStreak(params: {
   while (cursor && activeMap.has(cursor)) {
     streakDays += 1;
     cursor = shiftDateKey(cursor, -1);
+  }
+
+  // If 7+ days have passed with no exercise log at all, reset streak counters
+  if (exerciseAnalytics.wasResetByInactivity) {
+    streakDays = 0;
   }
 
   const last7Days: ActiveMomentumSummary['last7Days'] = [];
@@ -163,6 +497,8 @@ export function computeActiveMomentumStreak(params: {
     streakDays,
     activeDaysLast7: last7Days.filter((d) => d.active).length,
     isTodayActive,
+    exerciseResetTriggered: exerciseAnalytics.wasResetByInactivity,
+    daysSinceLastExercise: exerciseAnalytics.daysSinceLastExercise,
     last7Days,
   };
 }
@@ -412,3 +748,424 @@ export function getShortVariationLabel(
 
   return fallback;
 }
+
+export const WEEKDAY_SLOTS_META: { dayKey: WeekdayKey; dayLabel: string; fullName: string }[] = [
+  { dayKey: 'sun', dayLabel: 'Sun', fullName: 'Sunday' },
+  { dayKey: 'mon', dayLabel: 'Mon', fullName: 'Monday' },
+  { dayKey: 'tue', dayLabel: 'Tue', fullName: 'Tuesday' },
+  { dayKey: 'wed', dayLabel: 'Wed', fullName: 'Wednesday' },
+  { dayKey: 'thu', dayLabel: 'Thu', fullName: 'Thursday' },
+  { dayKey: 'fri', dayLabel: 'Fri', fullName: 'Friday' },
+  { dayKey: 'sat', dayLabel: 'Sat', fullName: 'Saturday' },
+];
+
+export const WEEKLY_SCHEDULE_COLOR_OPTIONS: {
+  id: WeeklyScheduleColor;
+  label: string;
+  tileClass: string;
+  swatchClass: string;
+}[] = [
+  {
+    id: 'gold',
+    label: 'Gold',
+    tileClass: 'border-[#d4b26f]/45 bg-[#d4b26f]/12 text-[#eed891]',
+    swatchClass: 'bg-[#d4b26f]',
+  },
+  {
+    id: 'emerald',
+    label: 'Green',
+    tileClass: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300',
+    swatchClass: 'bg-emerald-400',
+  },
+  {
+    id: 'amber',
+    label: 'Amber',
+    tileClass: 'border-amber-500/35 bg-amber-500/12 text-amber-300',
+    swatchClass: 'bg-amber-400',
+  },
+  {
+    id: 'sky',
+    label: 'Blue',
+    tileClass: 'border-sky-500/35 bg-sky-500/12 text-sky-300',
+    swatchClass: 'bg-sky-400',
+  },
+  {
+    id: 'red',
+    label: 'Boxing',
+    tileClass: 'border-red-500/35 bg-red-500/12 text-red-300',
+    swatchClass: 'bg-red-400',
+  },
+  {
+    id: 'violet',
+    label: 'Violet',
+    tileClass: 'border-violet-500/35 bg-violet-500/12 text-violet-300',
+    swatchClass: 'bg-violet-400',
+  },
+  {
+    id: 'zinc',
+    label: 'Rest',
+    tileClass: 'border-zinc-700/80 bg-zinc-900/70 text-zinc-400',
+    swatchClass: 'bg-zinc-500',
+  },
+];
+
+const VALID_SCHEDULE_COLORS = new Set<WeeklyScheduleColor>([
+  'gold',
+  'emerald',
+  'amber',
+  'sky',
+  'red',
+  'violet',
+  'zinc',
+]);
+
+export function getWeeklyScheduleTileClasses(color: WeeklyScheduleColor): string {
+  return (
+    WEEKLY_SCHEDULE_COLOR_OPTIONS.find((c) => c.id === color)?.tileClass ||
+    'border-zinc-700/80 bg-zinc-900/70 text-zinc-400'
+  );
+}
+
+function makeShortScheduleTag(rawTitle: string): string {
+  const cleaned = rawTitle
+    .replace(/^Day\s*\d+:\s*/i, '')
+    .replace(/\(.*?\)/g, '')
+    .trim();
+  const lower = cleaned.toLowerCase();
+  if (lower.includes('chest') && lower.includes('back')) return 'Chest/Back';
+  if (lower.includes('arms') && lower.includes('shoulder')) return 'Arms/Shld';
+  if (lower.includes('legs')) return 'Legs';
+  if (lower.includes('push')) return 'Push';
+  if (lower.includes('pull')) return 'Pull';
+  if (lower.length <= 10) return cleaned;
+  return `${cleaned.slice(0, 9).trim()}…`;
+}
+
+export function getDefaultWeeklyScheduleForSystem(system: WorkoutSystem): WeeklyScheduleSlot[] {
+  if (system.id === 'system-aesthetic-4day') {
+    return [
+      {
+        dayKey: 'sun',
+        dayLabel: 'Sun',
+        tag: 'Chest A',
+        color: 'gold',
+        linkedDayId: 'day-chest-back',
+        linkedVariant: 'session1',
+      },
+      {
+        dayKey: 'mon',
+        dayLabel: 'Mon',
+        tag: 'Arms A',
+        color: 'emerald',
+        linkedDayId: 'day-shoulders-arms',
+        linkedVariant: 'session1',
+      },
+      {
+        dayKey: 'tue',
+        dayLabel: 'Tue',
+        tag: 'Legs',
+        color: 'amber',
+        linkedDayId: 'day-legs-abs',
+      },
+      {
+        dayKey: 'wed',
+        dayLabel: 'Wed',
+        tag: 'Chest B',
+        color: 'sky',
+        linkedDayId: 'day-chest-back',
+        linkedVariant: 'session2',
+      },
+      {
+        dayKey: 'thu',
+        dayLabel: 'Thu',
+        tag: 'Arms B*',
+        color: 'emerald',
+        linkedDayId: 'day-shoulders-arms',
+        linkedVariant: 'session2',
+      },
+      {
+        dayKey: 'fri',
+        dayLabel: 'Fri',
+        tag: 'Boxing',
+        color: 'red',
+      },
+      {
+        dayKey: 'sat',
+        dayLabel: 'Sat',
+        tag: 'Rest',
+        color: 'zinc',
+      },
+    ];
+  }
+
+  const slots: WeeklyScheduleSlot[] = WEEKDAY_SLOTS_META.map((meta) => ({
+    dayKey: meta.dayKey,
+    dayLabel: meta.dayLabel,
+    tag: 'Rest',
+    color: 'zinc',
+  }));
+
+  const palette: WeeklyScheduleColor[] = ['gold', 'emerald', 'amber', 'sky', 'violet'];
+  const assignments: Omit<WeeklyScheduleSlot, 'dayKey' | 'dayLabel'>[] = [];
+  system.days.forEach((d, idx) => {
+    const baseTag = makeShortScheduleTag(d.title);
+    const color = palette[idx % palette.length];
+    if (d.hasVariations) {
+      assignments.push({
+        tag: `${baseTag.slice(0, 6).trim()} A`,
+        color,
+        linkedDayId: d.id,
+        linkedVariant: 'session1',
+      });
+    } else {
+      assignments.push({
+        tag: baseTag,
+        color,
+        linkedDayId: d.id,
+      });
+    }
+  });
+  system.days.forEach((d, idx) => {
+    if (d.hasVariations) {
+      const baseTag = makeShortScheduleTag(d.title);
+      assignments.push({
+        tag: `${baseTag.slice(0, 6).trim()} B`,
+        color: palette[(idx + 2) % palette.length],
+        linkedDayId: d.id,
+        linkedVariant: 'session2',
+      });
+    }
+  });
+
+  // Spread workouts cleanly on Sun, Mon/Tue, Wed/Thu, reserving Fri for Boxing by default when space allows
+  const preferredOrder =
+    assignments.length <= 3 ? [0, 2, 4] : [0, 1, 2, 3, 4, 6];
+  assignments.slice(0, 6).forEach((item, idx) => {
+    const targetDayIdx = preferredOrder[idx] ?? idx;
+    slots[targetDayIdx] = {
+      ...slots[targetDayIdx],
+      ...item,
+    };
+  });
+
+  // Reserve Friday (index 5) as Boxing when available
+  if (slots[5].tag === 'Rest') {
+    slots[5] = {
+      ...slots[5],
+      tag: 'Boxing',
+      color: 'red',
+    };
+  }
+
+  return slots;
+}
+
+export function resolveWeeklyScheduleForSystem(system: WorkoutSystem): WeeklyScheduleSlot[] {
+  const fallback = getDefaultWeeklyScheduleForSystem(system);
+  if (!Array.isArray(system.weeklySchedule) || system.weeklySchedule.length !== 7) {
+    return fallback;
+  }
+  return WEEKDAY_SLOTS_META.map((meta, idx) => {
+    const incoming = system.weeklySchedule?.[idx];
+    if (!incoming || typeof incoming.tag !== 'string') return fallback[idx];
+    return {
+      dayKey: meta.dayKey,
+      dayLabel: meta.dayLabel,
+      tag: incoming.tag.trim() || 'Rest',
+      color: VALID_SCHEDULE_COLORS.has(incoming.color) ? incoming.color : 'zinc',
+      linkedDayId: typeof incoming.linkedDayId === 'string' ? incoming.linkedDayId : undefined,
+      linkedVariant:
+        incoming.linkedVariant === 'session1' || incoming.linkedVariant === 'session2'
+          ? incoming.linkedVariant
+          : undefined,
+    };
+  });
+}
+
+export function shiftWeeklySchedule(
+  slots: WeeklyScheduleSlot[],
+  delta: 1 | -1
+): WeeklyScheduleSlot[] {
+  if (slots.length !== 7) return slots;
+  const n = slots.length;
+  return WEEKDAY_SLOTS_META.map((meta, targetIdx) => {
+    const sourceIdx = (targetIdx - delta + n) % n;
+    const src = slots[sourceIdx];
+    return {
+      dayKey: meta.dayKey,
+      dayLabel: meta.dayLabel,
+      tag: src.tag,
+      color: src.color,
+      linkedDayId: src.linkedDayId,
+      linkedVariant: src.linkedVariant,
+    };
+  });
+}
+
+export function swapWeeklyScheduleSlots(
+  slots: WeeklyScheduleSlot[],
+  idxA: number,
+  idxB: number
+): WeeklyScheduleSlot[] {
+  if (
+    slots.length !== 7 ||
+    idxA < 0 ||
+    idxA >= 7 ||
+    idxB < 0 ||
+    idxB >= 7 ||
+    idxA === idxB
+  ) {
+    return slots;
+  }
+  return WEEKDAY_SLOTS_META.map((meta, idx) => {
+    const sourceIdx = idx === idxA ? idxB : idx === idxB ? idxA : idx;
+    const src = slots[sourceIdx];
+    return {
+      dayKey: meta.dayKey,
+      dayLabel: meta.dayLabel,
+      tag: src.tag,
+      color: src.color,
+      linkedDayId: src.linkedDayId,
+      linkedVariant: src.linkedVariant,
+    };
+  });
+}
+
+export interface WeeklySchedulePresetOption {
+  id: string;
+  tag: string;
+  color: WeeklyScheduleColor;
+  linkedDayId?: string;
+  linkedVariant?: 'session1' | 'session2';
+}
+
+export function buildQuickSchedulePresetsForSystem(
+  system: WorkoutSystem
+): WeeklySchedulePresetOption[] {
+  const presets: WeeklySchedulePresetOption[] = [];
+  const palette: WeeklyScheduleColor[] = ['gold', 'emerald', 'amber', 'sky', 'violet'];
+
+  system.days.forEach((day, idx) => {
+    const color = palette[idx % palette.length];
+    const clean = makeShortScheduleTag(day.title);
+    const shortBase = clean.includes('Chest')
+      ? 'Chest'
+      : clean.includes('Arms')
+      ? 'Arms'
+      : clean;
+
+    if (day.hasVariations) {
+      presets.push({
+        id: `${day.id}-s1`,
+        tag: `${shortBase} A`,
+        color,
+        linkedDayId: day.id,
+        linkedVariant: 'session1',
+      });
+      presets.push({
+        id: `${day.id}-s2`,
+        tag: `${shortBase} B`,
+        color: color === 'gold' ? 'sky' : color,
+        linkedDayId: day.id,
+        linkedVariant: 'session2',
+      });
+    } else {
+      presets.push({
+        id: day.id,
+        tag: clean,
+        color,
+        linkedDayId: day.id,
+      });
+    }
+  });
+
+  presets.push(
+    { id: 'preset-boxing', tag: 'Boxing', color: 'red' },
+    { id: 'preset-speed-boxing', tag: 'Speed Box', color: 'violet' },
+    { id: 'preset-rest', tag: 'Rest', color: 'zinc' }
+  );
+
+  return presets;
+}
+
+export function summarizeWeeklySchedule(slots: WeeklyScheduleSlot[]): string {
+  let gymCount = 0;
+  let boxingCount = 0;
+  let restCount = 0;
+  let otherCount = 0;
+
+  slots.forEach((s) => {
+    const lower = s.tag.trim().toLowerCase();
+    if (!lower || lower === 'rest' || lower === 'off') {
+      restCount += 1;
+    } else if (lower.includes('box') || s.color === 'red') {
+      boxingCount += 1;
+    } else if (s.linkedDayId || s.color !== 'zinc') {
+      gymCount += 1;
+    } else {
+      otherCount += 1;
+    }
+  });
+
+  const parts: string[] = [];
+  if (gymCount > 0) parts.push(`${gymCount} Gym`);
+  if (boxingCount > 0) parts.push(`${boxingCount} Boxing`);
+  if (otherCount > 0) parts.push(`${otherCount} Active`);
+  parts.push(`${restCount} Rest`);
+  return parts.join(' • ');
+}
+
+/**
+ * Updates an existing WorkoutSystem's days/exercises to a revised template while preserving
+ * user-logged sets, weights, reps, notes, warnings, active selection, and custom weekly schedule
+ * for any exercise IDs that still exist in the template.
+ */
+export function mergeUpdatedWorkoutTemplatePreservingProgress(
+  existingSystem: WorkoutSystem | undefined,
+  updatedTemplate: WorkoutSystem
+): WorkoutSystem {
+  const clonedTemplate: WorkoutSystem = JSON.parse(JSON.stringify(updatedTemplate));
+  if (!existingSystem) return clonedTemplate;
+
+  const existingById = new Map<string, Exercise>();
+  existingSystem.days.forEach((d) => {
+    d.exercises.forEach((ex) => {
+      existingById.set(ex.id, ex);
+    });
+  });
+
+  const mergedDays: WorkoutDay[] = clonedTemplate.days.map((templateDay) => ({
+    ...templateDay,
+    exercises: templateDay.exercises.map((templateEx) => {
+      const prev = existingById.get(templateEx.id);
+      if (!prev) return templateEx;
+
+      const hasLoggedProgress =
+        (prev.sets && prev.sets.length > 0) ||
+        prev.defaultWeight > 0 ||
+        prev.targetSets > 0 ||
+        prev.targetReps > 0;
+
+      return {
+        ...templateEx,
+        targetSets: hasLoggedProgress ? prev.targetSets : templateEx.targetSets,
+        targetReps: hasLoggedProgress ? prev.targetReps : templateEx.targetReps,
+        defaultWeight: hasLoggedProgress ? prev.defaultWeight : templateEx.defaultWeight,
+        sets: hasLoggedProgress && prev.sets ? JSON.parse(JSON.stringify(prev.sets)) : templateEx.sets,
+        notes: prev.notes || templateEx.notes,
+        warning: prev.warning || templateEx.warning,
+        cues: templateEx.cues || prev.cues,
+        disabled: prev.disabled ?? templateEx.disabled,
+        variant: prev.variant ?? templateEx.variant,
+      };
+    }),
+  }));
+
+  return {
+    ...existingSystem,
+    name: clonedTemplate.name,
+    description: clonedTemplate.description,
+    days: mergedDays,
+  };
+}
+

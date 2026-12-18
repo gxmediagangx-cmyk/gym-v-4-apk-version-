@@ -76,6 +76,7 @@ interface DailyRoutinesViewProps {
   routineLogs?: CompletedRoutineLog[];
   onSaveRoutineLog?: (log: CompletedRoutineLog) => void;
   onDeleteRoutineLog?: (logId: string) => void;
+  onLiveStateChange?: (routines: DailyRoutineItem[], handGripReps: number) => void;
   syncRevision?: number;
 }
 
@@ -86,6 +87,7 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
   routineLogs = [],
   onSaveRoutineLog,
   onDeleteRoutineLog,
+  onLiveStateChange,
   syncRevision = 0,
 }) => {
   const [activeTab, setActiveTab] = useState<'all' | 'morning' | 'night' | 'handgrip'>('all');
@@ -124,6 +126,17 @@ export const DailyRoutinesView: React.FC<DailyRoutinesViewProps> = ({
   // Hand Grip state (0 to 2,000 reps)
   const [handGripReps, setHandGripReps] = useState<number>(0);
   const [handGripInput, setHandGripInput] = useState<string>('');
+
+  const onLiveStateChangeRef = React.useRef(onLiveStateChange);
+  useEffect(() => {
+    onLiveStateChangeRef.current = onLiveStateChange;
+  }, [onLiveStateChange]);
+
+  useEffect(() => {
+    if (!isLoading) {
+      onLiveStateChangeRef.current?.(routines, handGripReps);
+    }
+  }, [isLoading, routines, handGripReps]);
 
   // Exercise Editor Modal State
   const [editorState, setEditorState] = useState<{

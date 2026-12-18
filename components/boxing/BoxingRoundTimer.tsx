@@ -14,8 +14,8 @@ import {
   Check,
   Timer,
   Flame,
-  X,
-  EyeOff,
+  GripVertical,
+  LocateFixed,
 } from 'lucide-react';
 import { soundManager } from '@/lib/sound';
 import {
@@ -24,6 +24,7 @@ import {
   detectWorkAudioCue,
 } from '@/lib/boxing-helpers';
 import { useMounted } from '@/hooks/use-mounted';
+import { useDraggablePill } from '@/hooks/use-draggable-pill';
 
 const BOXING_TIMER_STORAGE_KEY = 'osama_boxing_timer_state_v1';
 
@@ -139,6 +140,15 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
   const [prevForceOpen, setPrevForceOpen] = useState<number | undefined>(undefined);
   const [prevCmdId, setPrevCmdId] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState(false);
+  const {
+    bindPillElement,
+    containerStyle: pillContainerStyle,
+    isDragging: isPillDragging,
+    hasCustomPosition: hasCustomPillPosition,
+    resetPosition: resetPillPosition,
+    shouldSuppressClick: shouldSuppressPillClick,
+    dragHandlers: pillDragHandlers,
+  } = useDraggablePill('osama_boxing_timer_pill_pos_v1', 88);
 
   // Restore active/paused boxing timer seamlessly across offline mobile refreshes
   useEffect(() => {
@@ -152,7 +162,6 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
           if (typeof saved.totalRounds === 'number') setTotalRounds(saved.totalRounds);
           if (typeof saved.currentRound === 'number') setCurrentRound(saved.currentRound);
           if (typeof saved.isMinimized === 'boolean') setIsMinimized(saved.isMinimized);
-          if (typeof saved.isHidden === 'boolean') setIsHidden(saved.isHidden);
           if (typeof saved.activeDrillId === 'string') setActiveDrillId(saved.activeDrillId);
           if (typeof saved.activeLabel === 'string') setActiveLabel(saved.activeLabel);
           if (typeof saved.activeCombo === 'string') setActiveCombo(saved.activeCombo);
@@ -168,6 +177,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
               setSecondsLeft(remaining);
               setEndTimestamp(saved.endTimestamp);
               setIsRunning(true);
+              setIsHidden(false);
             } else {
               // Phase expired while app was closed: advance cleanly without losing state
               const savedRound = saved.currentRound ?? 1;
@@ -178,11 +188,13 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
                 setSecondsLeft(savedRest);
                 setEndTimestamp(null);
                 setIsRunning(false);
+                setIsHidden(false);
               } else {
                 setPhase('done');
                 setSecondsLeft(0);
                 setEndTimestamp(null);
                 setIsRunning(false);
+                setIsHidden(false);
               }
             }
           } else {
@@ -190,6 +202,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
             if (typeof saved.secondsLeft === 'number') setSecondsLeft(saved.secondsLeft);
             setEndTimestamp(null);
             setIsRunning(false);
+            setIsHidden(false);
           }
         }
       } catch {
@@ -419,6 +432,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
       setPrevCmdId(externalCommand.id);
       const st = stateRef.current;
       if (externalCommand.action === 'togglePlay') {
+        setIsHidden(false);
         setIsRunning((prev) => {
           const nextRunning = !prev;
           setEndTimestamp(
@@ -428,6 +442,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
         });
         soundManager.playClickPop();
       } else if (externalCommand.action === 'adjustSeconds') {
+        setIsHidden(false);
         const delta = externalCommand.delta || 0;
         const nextSecs = Math.max(5, st.secondsLeft + delta);
         setSecondsLeft(nextSecs);
@@ -440,8 +455,10 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
         setEndTimestamp(null);
         setSecondsLeft(0);
         setActiveDrillId(undefined);
+        setIsHidden(false);
         soundManager.playClickPop();
       } else if (externalCommand.action === 'reset') {
+        setIsHidden(false);
         setIsRunning(false);
         setEndTimestamp(null);
         setPhase('work');
@@ -467,6 +484,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
           );
         }
       } else if (externalCommand.action === 'skipPhase') {
+        setIsHidden(false);
         soundManager.playClickPop();
         if (st.phase === 'work') {
           onRoundCompleteRef.current?.(st.activeDrillId, st.currentRound);
@@ -600,6 +618,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
     setSecondsLeft(valid);
     setEndTimestamp(computePhaseEndTimestamp(valid));
     setIsRunning(true);
+    setIsHidden(false);
     onSaveDefaults?.(valid, restDuration);
     soundManager.playClickPop();
   };
@@ -611,11 +630,13 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
     setSecondsLeft(valid);
     setEndTimestamp(computePhaseEndTimestamp(valid));
     setIsRunning(true);
+    setIsHidden(false);
     onSaveDefaults?.(roundDuration, valid);
     soundManager.playClickPop();
   };
 
   const handleTogglePlay = () => {
+    setIsHidden(false);
     if (phase === 'done' || secondsLeft === 0) {
       const startSecs = activeRoundDurations[1] ?? roundDuration;
       setCurrentRound(1);
@@ -640,6 +661,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
 
   const handleReset = () => {
     const resetSecs = activeRoundDurations[1] ?? roundDuration;
+    setIsHidden(false);
     setIsRunning(false);
     setEndTimestamp(null);
     setPhase('work');
@@ -650,6 +672,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
   };
 
   const handleSkipPhase = () => {
+    setIsHidden(false);
     soundManager.playClickPop();
     if (phase === 'work') {
       onRoundComplete?.(activeDrillId, currentRound);
@@ -696,7 +719,7 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
 
   if (!mounted) return null;
 
-  // Hide completely when idle & minimized or when explicitly dismissed via Hide
+  // Hide completely only when unstarted & idle
   if (isMinimized && (isHidden || (!isRunning && secondsLeft === 0))) {
     return null;
   }
@@ -708,69 +731,71 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
 
   if (isMinimized) {
     return (
-      <div className="fixed bottom-[calc(82px+env(safe-area-inset-bottom))] left-0 right-0 z-40 pointer-events-none">
-        <div className="mx-auto flex max-w-[430px] items-center justify-end gap-1.5 px-3.5">
-          <button
-            type="button"
-            onClick={() => {
+      <div
+        ref={bindPillElement}
+        style={pillContainerStyle}
+        className="z-40 select-none"
+      >
+        <div
+          role="button"
+          tabIndex={0}
+          {...pillDragHandlers}
+          onClick={() => {
+            if (shouldSuppressPillClick()) return;
+            setIsMinimized(false);
+            setIsHidden(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
               setIsMinimized(false);
               setIsHidden(false);
-            }}
-            className={`pointer-events-auto flex min-h-[46px] items-center gap-2 rounded-full border px-4 py-2.5 shadow-2xl backdrop-blur-2xl transition-all active:scale-95 touch-manipulation cursor-pointer ${
-              isFinalTenSeconds
-                ? 'border-amber-400 bg-amber-500/20 text-amber-200 animate-pulse ring-2 ring-amber-400/30'
-                : phase === 'rest'
-                ? 'border-emerald-400/60 bg-[#101815]/95 text-emerald-200 ring-1 ring-emerald-500/25'
-                : 'border-[#d4b26f]/50 bg-[#14141a]/95 text-white ring-1 ring-[#d4b26f]/20'
-            }`}
-            title="Open boxing timer console"
-          >
-            <div className="relative flex items-center justify-center">
-              <Timer
-                className={`w-4 h-4 ${
-                  isFinalTenSeconds
-                    ? 'text-amber-300'
-                    : phase === 'rest'
-                    ? 'text-emerald-400'
-                    : 'text-[#d4b26f]'
-                }`}
-              />
-              {isRunning && (
-                <span className="absolute -top-1 -right-1 flex h-2 w-2">
-                  <span
-                    className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
-                      phase === 'rest' ? 'bg-emerald-400' : 'bg-[#d4b26f]'
-                    }`}
-                  />
-                  <span
-                    className={`relative inline-flex rounded-full h-2 w-2 ${
-                      phase === 'rest' ? 'bg-emerald-400' : 'bg-[#d4b26f]'
-                    }`}
-                  />
-                </span>
-              )}
-            </div>
-            <span className="font-mono text-xs font-bold tracking-wider">
-              {formatTime(secondsLeft)}
-            </span>
-            <span className="font-mono text-[10px] font-bold text-zinc-400">
-              {phase === 'rest' ? 'REST' : `R${currentRound}/${totalRounds}`}
-            </span>
-            <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              soundManager.playClickPop();
-              setIsHidden(true);
-            }}
-            className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#14141a]/95 text-zinc-400 hover:text-white hover:border-white/30 shadow-xl backdrop-blur-2xl active:scale-90 transition touch-manipulation cursor-pointer"
-            title="Hide floating timer pill"
-            aria-label="Hide floating timer pill"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+            }
+          }}
+          className={`flex min-h-[46px] items-center gap-2 rounded-full border px-3.5 py-2.5 shadow-2xl backdrop-blur-2xl transition-shadow touch-none cursor-grab active:cursor-grabbing ${
+            isPillDragging ? 'scale-105 ring-2 ring-[#eed891]/60' : 'active:scale-95'
+          } ${
+            isFinalTenSeconds
+              ? 'border-amber-400 bg-amber-500/20 text-amber-200 animate-pulse ring-2 ring-amber-400/30'
+              : phase === 'rest'
+              ? 'border-emerald-400/60 bg-[#101815]/95 text-emerald-200 ring-1 ring-emerald-500/25'
+              : 'border-[#d4b26f]/50 bg-[#14141a]/95 text-white ring-1 ring-[#d4b26f]/20'
+          }`}
+          title="Drag to move anywhere · Tap to open boxing timer"
+        >
+          <GripVertical className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+          <div className="relative flex items-center justify-center shrink-0">
+            <Timer
+              className={`w-4 h-4 ${
+                isFinalTenSeconds
+                  ? 'text-amber-300'
+                  : phase === 'rest'
+                  ? 'text-emerald-400'
+                  : 'text-[#d4b26f]'
+              }`}
+            />
+            {isRunning && (
+              <span className="absolute -top-1 -right-1 flex h-2 w-2">
+                <span
+                  className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                    phase === 'rest' ? 'bg-emerald-400' : 'bg-[#d4b26f]'
+                  }`}
+                />
+                <span
+                  className={`relative inline-flex rounded-full h-2 w-2 ${
+                    phase === 'rest' ? 'bg-emerald-400' : 'bg-[#d4b26f]'
+                  }`}
+                />
+              </span>
+            )}
+          </div>
+          <span className="font-mono text-xs font-bold tracking-wider">
+            {formatTime(secondsLeft)}
+          </span>
+          <span className="font-mono text-[10px] font-bold text-zinc-400">
+            {phase === 'rest' ? 'REST' : `R${currentRound}/${totalRounds}`}
+          </span>
+          <ChevronUp className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
         </div>
       </div>
     );
@@ -834,24 +859,28 @@ export const BoxingRoundTimer: React.FC<BoxingRoundTimerProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {hasCustomPillPosition && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundManager.playClickPop();
+                    resetPillPosition();
+                  }}
+                  className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#1a1a24] px-2.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white active:scale-95 transition cursor-pointer"
+                  title="Snap floating pill back to default corner"
+                >
+                  <LocateFixed className="w-3.5 h-3.5 text-[#d4b26f]" />
+                  <span>Reset Pos</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
-                  soundManager.playClickPop();
-                  setIsHidden(true);
+                  setIsHidden(false);
                   setIsMinimized(true);
                 }}
-                className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#1a1a24] px-2.5 py-1.5 text-xs font-bold text-zinc-300 hover:text-white active:scale-95 transition cursor-pointer"
-                title="Hide floating pill completely"
-              >
-                <EyeOff className="w-3.5 h-3.5" />
-                <span>Hide</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsMinimized(true)}
                 className="flex items-center gap-1 rounded-xl bg-zinc-800 px-2.5 py-1.5 text-xs font-bold text-zinc-200 hover:text-white active:scale-95 transition cursor-pointer"
-                title="Minimize to floating pill"
+                title="Minimize to draggable floating pill"
               >
                 <span>Pill</span>
                 <ChevronDown className="w-3.5 h-3.5" />

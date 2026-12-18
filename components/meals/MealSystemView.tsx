@@ -45,6 +45,7 @@ import {
   FileText,
   Sun,
   Moon,
+  BedDouble,
   Scale,
   ArrowUp,
   ArrowDown,
@@ -53,6 +54,7 @@ import { formatSafeNumber, formatTimeTo12h, formatTimeTo24h, formatSafeDate, cal
 import { soundManager } from '@/lib/sound';
 import { getTodayDateKey, formatReadableDateKey, generateNutritionReportText } from '@/lib/export-ai';
 import { DEFAULT_MEAL_SYSTEMS } from '@/lib/default-meals';
+import { cloneDefaultMealSystems } from '@/lib/nutrition-helpers';
 import { localDb } from '@/lib/storage';
 import { firebaseSync } from '@/lib/firebase-sync';
 
@@ -65,6 +67,7 @@ interface MealSystemViewProps {
   onUpdateWalkingSessions: (updated: WalkingSession[]) => void;
   onSaveNutritionLog?: (log: CompletedNutritionLog) => void;
   onDeleteNutritionLog?: (logId: string) => void;
+  onDailyMetricsChange?: () => void;
   syncRevision?: number;
 }
 
@@ -128,33 +131,19 @@ function FoodCategoryIcon({
 }
 
 function formatDisplayTime(timeStr: string): string {
-  if (!timeStr) return '08:00 AM';
-  if (timeStr.toUpperCase().includes('AM') || timeStr.toUpperCase().includes('PM')) {
-    return timeStr;
-  }
-  const parts = timeStr.split(':');
-  if (parts.length === 2) {
-    const h = parseInt(parts[0], 10);
-    const m = parts[1];
-    if (!isNaN(h)) {
+  if (!timeStr) return 'Flexible';
+  const trimmed = timeStr.trim();
+  if (!trimmed) return 'Flexible';
+  if (/^\d{1,2}:\d{2}$/.test(trimmed)) {
+    const [hStr, m] = trimmed.split(':');
+    const h = parseInt(hStr, 10);
+    if (!isNaN(h) && h >= 0 && h <= 23) {
       const suffix = h >= 12 ? 'PM' : 'AM';
       const h12 = h % 12 === 0 ? 12 : h % 12;
       return `${String(h12).padStart(2, '0')}:${m} ${suffix}`;
     }
   }
-  return timeStr;
-}
-
-function toTimeInputValue(timeStr: string): string {
-  if (!timeStr) return '08:00';
-  const match = timeStr.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
-  if (!match) return '08:00';
-  let hour = parseInt(match[1], 10);
-  const minute = match[2];
-  const ampm = match[3]?.toUpperCase();
-  if (ampm === 'PM' && hour < 12) hour += 12;
-  if (ampm === 'AM' && hour === 12) hour = 0;
-  return `${String(hour).padStart(2, '0')}:${minute}`;
+  return trimmed;
 }
 
 export const MealSystemView: React.FC<MealSystemViewProps> = ({
@@ -166,6 +155,7 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
   onUpdateWalkingSessions,
   onSaveNutritionLog,
   onDeleteNutritionLog,
+  onDailyMetricsChange,
   syncRevision = 0,
 }) => {
   const currentSystem = mealSystems.find((s) => s.isCurrent) || mealSystems[0] || null;
@@ -1140,7 +1130,8 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
 
   const handleConfirmResetDefaults = () => {
     setIsRestoreDefaultConfirmOpen(false);
-    onUpdateMealSystems(DEFAULT_MEAL_SYSTEMS);
+    void localDb.clearDeletedMealIds();
+    onUpdateMealSystems(cloneDefaultMealSystems(DEFAULT_MEAL_SYSTEMS));
     soundManager.playOverloadLevelUp();
     try {
       confetti({
@@ -1194,6 +1185,7 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
         // Ignore storage errors
       }
     }
+    onDailyMetricsChange?.();
   };
 
   const handleSleepTimeChange = (newVal: string) => {
@@ -1208,6 +1200,7 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
         // Ignore storage errors
       }
     }
+    onDailyMetricsChange?.();
   };
 
   const handleMorningWeightChange = (newVal: string) => {
@@ -1226,6 +1219,7 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
         // Ignore storage errors
       }
     }
+    onDailyMetricsChange?.();
   };
 
   const handleFinishNutritionDay = () => {
@@ -1335,49 +1329,56 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                 Active Eating Routine
               </span>
               <span className="font-mono text-xs font-bold text-[#eed891]">
-                {currentSystem.meals.length} Scheduled Meals
+                {currentSystem.meals.length} Flexible Meals
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-[#0b0b0e] p-1.5 border border-white/[0.06]">
+            <div
+              className={`grid gap-1.5 rounded-2xl bg-[#0b0b0e] p-1.5 border border-white/[0.06] ${
+                mealSystems.length >= 3 ? 'grid-cols-3' : 'grid-cols-2'
+              }`}
+            >
               {mealSystems.map((sys) => {
-                const isDay =
-                  sys.id.includes('day') ||
-                  sys.id.includes('morning') ||
-                  sys.name.includes('النهار') ||
-                  sys.name.toLowerCase().includes('day');
+                const lower = `${sys.id} ${sys.name}`.toLowerCase();
+                const isRest = lower.includes('rest');
+                const isNight = !isRest && (lower.includes('night') || sys.name.includes('الليلي'));
                 const isSelected = sys.id === currentSystem.id;
                 return (
                   <button
                     key={sys.id}
                     type="button"
                     onClick={() => handleSwitchRoutine(sys.id)}
-                    className={`flex items-center justify-center gap-2 rounded-xl py-2.5 px-3 text-xs sm:text-sm font-black transition cursor-pointer min-h-[44px] touch-manipulation ${
+                    className={`flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 rounded-xl py-2.5 px-2 text-[11px] sm:text-xs font-black transition cursor-pointer min-h-[48px] sm:min-h-[44px] touch-manipulation ${
                       isSelected
                         ? 'bg-gradient-to-r from-[#d4b26f] to-[#eed891] text-black shadow-md font-black'
                         : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
                     }`}
                   >
-                    <span className="text-base">{isDay ? '☀️' : '🌙'}</span>
-                    <span className="truncate">
-                      {isDay ? 'روتين التمرين النهاري' : 'روتين التمرين الليلي'}
+                    {isRest ? (
+                      <BedDouble className="w-4 h-4 shrink-0" />
+                    ) : isNight ? (
+                      <Moon className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Sun className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="truncate max-w-full leading-tight text-center">
+                      {sys.name}
                     </span>
                   </button>
                 );
               })}
             </div>
 
-            <div className="mt-2.5 flex items-center justify-between px-1 flex-wrap gap-1">
-              <span className="text-[11px] text-zinc-400 font-medium">
-                {currentSystem.id.includes('night') || currentSystem.name.includes('الليلي')
-                  ? 'للتمرين من ١٠:٠٠ مساءً إلى ١٢:٠٠ صباحًا'
-                  : 'للتمرين من ٣:٠٠ إلى ٥:٠٠ مساءً'}
+            <div className="mt-2.5 flex items-start justify-between px-1 gap-2 flex-wrap">
+              <span className="text-[11px] text-zinc-400 font-medium leading-snug flex-1 min-w-[200px]">
+                {currentSystem.description ||
+                  'Flexible timing relative to waking & training. Household portions.'}
               </span>
               <button
                 type="button"
                 onClick={handleResetToPlanDefaults}
-                className="flex items-center gap-1 text-[11px] font-bold text-[#eed891] hover:text-white transition cursor-pointer"
-                title="Restore original Egyptian home food plan meals"
+                className="flex items-center gap-1 text-[11px] font-bold text-[#eed891] hover:text-white transition cursor-pointer shrink-0"
+                title="Restore Osama's default Daytime Training, Night Training, and Rest Day routines"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>Reset to Plan Meals</span>
@@ -1387,13 +1388,16 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
 
           {/* Header & Segmented Tabs: Today | Routine | History */}
           <div className="rounded-3xl border border-white/[0.08] bg-[#121217] p-4 sm:p-5 shadow-lg">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">
                   Nutrition
                 </h2>
                 <p className="text-xs text-zinc-400 mt-0.5 font-medium">
-                  {currentSystem.name}
+                  {currentSystem.name} · Day starts 5:00 AM (Africa/Cairo) · 1 glass = 250 ml
+                </p>
+                <p className="text-[10px] text-zinc-500 mt-0.5">
+                  Household guides only — no calorie ceilings enforced. Adjust to hunger &amp; training.
                 </p>
               </div>
               <button
@@ -2710,25 +2714,25 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                 />
               </div>
 
-              {/* Time Selector Row */}
-              <div className="flex items-center justify-between rounded-2xl border border-white/10 bg-[#181820] px-4 py-3.5">
+              {/* Flexible Timing Input Row */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-2xl border border-white/10 bg-[#181820] px-4 py-3.5">
                 <div>
-                  <span className="text-sm font-bold text-zinc-200 block">Scheduled Time</span>
-                  <span className="text-[11px] text-zinc-400">Target eating time</span>
+                  <span className="text-sm font-bold text-zinc-200 block">Timing</span>
+                  <span className="text-[11px] text-zinc-400">Relative to waking/training or clock time</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 sm:min-w-[230px]">
                   <input
-                    type="time"
-                    value={toTimeInputValue(editorState.scheduledTime)}
+                    type="text"
+                    value={editorState.scheduledTime}
                     onChange={(e) =>
                       setEditorState({
                         ...editorState,
-                        scheduledTime: formatDisplayTime(e.target.value),
+                        scheduledTime: e.target.value,
                       })
                     }
-                    className="rounded-xl bg-[#0b0b0e] border border-white/15 px-3 py-2 font-mono text-base font-bold text-[#eed891] focus:border-[#d4b26f] focus:outline-none"
+                    placeholder="e.g. After waking or 09:30 AM"
+                    className="w-full rounded-xl bg-[#0b0b0e] border border-white/15 px-3 py-2 text-sm font-bold text-[#eed891] placeholder-zinc-500 focus:border-[#d4b26f] focus:outline-none"
                   />
-                  <ChevronRight className="w-4 h-4 text-zinc-500" />
                 </div>
               </div>
 
@@ -3801,11 +3805,11 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
               </div>
               <div>
                 <h3 className="text-sm font-bold text-white">Reset Plan Meals?</h3>
-                <p className="text-[11px] text-zinc-400">Egyptian diet plan templates</p>
+                <p className="text-[11px] text-zinc-400">Daytime Training, Night Training &amp; Rest Day</p>
               </div>
             </div>
             <p className="text-xs text-zinc-300 mt-2 leading-relaxed">
-              Restore standard Egyptian diet plan meals? Your daily logs, weights, and history are kept 100% safe.
+              Restore Osama&apos;s default Egyptian household nutrition routines (Daytime Training, Night Training, and Rest Day)? Your historical daily logs, weights, and reports stay 100% safe.
             </p>
             <div className="mt-4 flex gap-2">
               <button

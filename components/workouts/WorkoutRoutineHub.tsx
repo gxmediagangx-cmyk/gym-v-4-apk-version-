@@ -6,12 +6,15 @@ import {
   WorkoutDay,
   AppSettings,
   CompletedSessionLog,
+  WeeklyScheduleSlot,
+  WeeklyScheduleColor,
 } from '@/lib/types';
 import {
   Dumbbell,
   Play,
   Layers,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ArrowUp,
   ArrowDown,
@@ -26,16 +29,65 @@ import {
 } from 'lucide-react';
 import { formatSafeDate } from '@/lib/utils';
 import { soundManager } from '@/lib/sound';
+import { useMounted } from '@/hooks/use-mounted';
 import {
+  WEEKDAY_SLOTS_META,
+  WEEKLY_SCHEDULE_COLOR_OPTIONS,
+  WeeklySchedulePresetOption,
+  buildQuickSchedulePresetsForSystem,
   formatExerciseSavedSnapshot,
   getActiveExercisesForDay,
   getAllEnabledExercisesForDay,
+  getDefaultWeeklyScheduleForSystem,
   getDisabledExercisesForDay,
   getShortVariationLabel,
+  getWeeklyScheduleTileClasses,
+  resolveWeeklyScheduleForSystem,
   setExerciseDisabledState,
+  shiftWeeklySchedule,
+  summarizeWeeklySchedule,
+  swapWeeklyScheduleSlots,
 } from '@/lib/training-helpers';
 import { SystemEditorModal } from './SystemEditorModal';
 import { CreateSplitModal } from './CreateSplitModal';
+
+const WEEKLY_SCHEDULE_STORAGE_PREFIX = 'osama_weekly_schedule_v1_';
+
+interface StoredWeeklyScheduleOverride {
+  weeklySchedule?: WeeklyScheduleSlot[];
+  weeklySummary?: string;
+}
+
+function readStoredWeeklyScheduleOverride(
+  systemId: string
+): StoredWeeklyScheduleOverride | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(`${WEEKLY_SCHEDULE_STORAGE_PREFIX}${systemId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredWeeklyScheduleOverride;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredWeeklyScheduleOverride(
+  systemId: string,
+  data: StoredWeeklyScheduleOverride | null
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = `${WEEKLY_SCHEDULE_STORAGE_PREFIX}${systemId}`;
+    if (!data) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(data));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface WorkoutRoutineHubProps {
   systems: WorkoutSystem[];
@@ -52,10 +104,14 @@ export const WorkoutRoutineHub: React.FC<WorkoutRoutineHubProps> = ({
   onSelectDayToStart,
   onUpdateSystems,
 }) => {
+  const mounted = useMounted();
   const currentSystem = systems.find((s) => s.isCurrent) || systems[0] || null;
   const [isSystemEditorOpen, setIsSystemEditorOpen] = useState(false);
   const [isCreateSplitOpen, setIsCreateSplitOpen] = useState(false);
   const [isProgramPickerOpen, setIsProgramPickerOpen] = useState(false);
+  const [isEditingSchedule, setIsEditingSchedule] = useState(false);
+  const [selectedSlotIdx, setSelectedSlotIdx] = useState<number | null>(null);
+  const [slotTagDraft, setSlotTagDraft] = useState('');
   const [expandedDayId, setExpandedDayId] = useState<string | null>(null);
   const [editingDayId, setEditingDayId] = useState<string | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
@@ -231,6 +287,8 @@ export const WorkoutRoutineHub: React.FC<WorkoutRoutineHubProps> = ({
       isCurrent: s.id === systemId,
     }));
     soundManager.playClickPop();
+    setIsEditingSchedule(false);
+    setSelectedSlotIdx(null);
     onUpdateSystems(updated);
     setIsProgramPickerOpen(false);
   };
@@ -360,70 +418,455 @@ export const WorkoutRoutineHub: React.FC<WorkoutRoutineHubProps> = ({
       </div>
 
       {/* Dynamic Weekly Training Protocol Overview */}
-      <div className="rounded-2xl border border-white/[0.08] bg-[#121217] p-3.5 sm:p-4 shadow-sm">
-        <div className="flex items-center justify-between gap-2 mb-2.5">
-          <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#d4b26f] flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#d4b26f]" />
-            Weekly Split & Schedule
-          </span>
-          <span className="text-[10px] font-bold text-zinc-400">
-            {currentSystem.id === 'system-aesthetic-4day'
-              ? '3 Core Gym Days • Dual Variations • 1–2× Boxing'
-              : `${currentSystem.days.length} Core Workout Days • ${currentSystem.name}`}
-          </span>
-        </div>
+      {(() => {
+        const storedOverride =
+          mounted && !currentSystem.weeklySchedule
+            ? readStoredWeeklyScheduleOverride(currentSystem.id)
+            : null;
+        const effectiveSystem = storedOverride
+          ? {
+              ...currentSystem,
+              weeklySchedule: storedOverride.weeklySchedule ?? currentSystem.weeklySchedule,
+              weeklySummary: storedOverride.weeklySummary ?? currentSystem.weeklySummary,
+            }
+          : currentSystem;
+        const scheduleSlots = resolveWeeklyScheduleForSystem(effectiveSystem);
+        const autoSummary = summarizeWeeklySchedule(scheduleSlots);
+        const displayedSummary = effectiveSystem.weeklySummary?.trim() || autoSummary;
+        const todaySlotIdx = mounted ? new Date().getDay() : -1;
+        const activeSlotIdx =
+          selectedSlotIdx !== null
+            ? selectedSlotIdx
+            : isEditingSchedule
+            ? todaySlotIdx >= 0
+              ? todaySlotIdx
+              : 0
+            : null;
+        const activeSlot = activeSlotIdx !== null ? scheduleSlots[activeSlotIdx] : null;
+        const quickPresets = buildQuickSchedulePresetsForSystem(currentSystem);
+        const linkedTargetDay =
+          activeSlot?.linkedDayId
+            ? currentSystem.days.find((d) => d.id === activeSlot.linkedDayId) || null
+            : null;
 
-        {currentSystem.id === 'system-aesthetic-4day' ? (
-          <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center">
-            {[
-              { day: 'Sun', tag: 'Chest A', color: 'border-[#d4b26f]/40 bg-[#d4b26f]/10 text-[#eed891]' },
-              { day: 'Mon', tag: 'Arms A', color: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400' },
-              { day: 'Tue', tag: 'Legs', color: 'border-amber-500/30 bg-amber-500/10 text-amber-400' },
-              { day: 'Wed', tag: 'Chest B', color: 'border-sky-500/30 bg-sky-500/10 text-sky-400' },
-              { day: 'Thu', tag: 'Arms B*', color: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400' },
-              { day: 'Fri', tag: 'Boxing', color: 'border-red-500/30 bg-red-500/10 text-red-400' },
-              { day: 'Sat', tag: 'Rest', color: 'border-zinc-700 bg-zinc-900/60 text-zinc-500' },
-            ].map((item) => (
-              <div
-                key={item.day}
-                className={`rounded-xl border p-1 sm:p-1.5 flex flex-col items-center justify-center min-h-[52px] ${item.color}`}
-              >
-                <span className="text-[10px] font-black uppercase tracking-wider">{item.day}</span>
-                <span className="text-[9px] font-bold leading-tight mt-0.5">{item.tag}</span>
+        const commitScheduleUpdate = (
+          nextSlots: WeeklyScheduleSlot[],
+          nextSummary?: string
+        ) => {
+          const resolvedSummary =
+            nextSummary !== undefined ? nextSummary : effectiveSystem.weeklySummary;
+          writeStoredWeeklyScheduleOverride(currentSystem.id, {
+            weeklySchedule: nextSlots,
+            weeklySummary: resolvedSummary,
+          });
+          const updatedSystems = systems.map((s) =>
+            s.id === currentSystem.id
+              ? {
+                  ...s,
+                  weeklySchedule: nextSlots,
+                  weeklySummary: resolvedSummary,
+                }
+              : s
+          );
+          onUpdateSystems(updatedSystems);
+        };
+
+        const selectSlotIndex = (idx: number) => {
+          soundManager.playClickPop();
+          if (!isEditingSchedule && selectedSlotIdx === idx) {
+            setSelectedSlotIdx(null);
+            return;
+          }
+          setSelectedSlotIdx(idx);
+          setSlotTagDraft(scheduleSlots[idx]?.tag || '');
+        };
+
+        const handleShiftSchedule = (delta: 1 | -1) => {
+          soundManager.playClickPop();
+          const shifted = shiftWeeklySchedule(scheduleSlots, delta);
+          commitScheduleUpdate(shifted);
+          if (activeSlotIdx !== null) {
+            const nextFocusIdx = (activeSlotIdx + delta + 7) % 7;
+            setSelectedSlotIdx(nextFocusIdx);
+            setSlotTagDraft(shifted[nextFocusIdx]?.tag || '');
+          }
+        };
+
+        const handleSwapActiveSlot = (direction: -1 | 1) => {
+          if (activeSlotIdx === null) return;
+          soundManager.playClickPop();
+          const targetIdx = (activeSlotIdx + direction + 7) % 7;
+          const swapped = swapWeeklyScheduleSlots(scheduleSlots, activeSlotIdx, targetIdx);
+          commitScheduleUpdate(swapped);
+          setSelectedSlotIdx(targetIdx);
+          setSlotTagDraft(swapped[targetIdx]?.tag || '');
+        };
+
+        const handleApplyPreset = (preset: WeeklySchedulePresetOption) => {
+          if (activeSlotIdx === null) return;
+          soundManager.playClickPop();
+          const nextSlots = scheduleSlots.map((slot, idx) =>
+            idx === activeSlotIdx
+              ? {
+                  ...slot,
+                  tag: preset.tag,
+                  color: preset.color,
+                  linkedDayId: preset.linkedDayId,
+                  linkedVariant: preset.linkedVariant,
+                }
+              : slot
+          );
+          setSlotTagDraft(preset.tag);
+          commitScheduleUpdate(nextSlots);
+        };
+
+        const handleChangeSlotColor = (color: WeeklyScheduleColor) => {
+          if (activeSlotIdx === null) return;
+          soundManager.playClickPop();
+          const nextSlots = scheduleSlots.map((slot, idx) =>
+            idx === activeSlotIdx ? { ...slot, color } : slot
+          );
+          commitScheduleUpdate(nextSlots);
+        };
+
+        const handleCommitCustomTag = (rawVal: string) => {
+          if (activeSlotIdx === null) return;
+          const normalized = rawVal.trim() || 'Rest';
+          const nextSlots = scheduleSlots.map((slot, idx) =>
+            idx === activeSlotIdx
+              ? {
+                  ...slot,
+                  tag: normalized,
+                  linkedDayId: normalized.toLowerCase() === 'rest' ? undefined : slot.linkedDayId,
+                  linkedVariant: normalized.toLowerCase() === 'rest' ? undefined : slot.linkedVariant,
+                  color: normalized.toLowerCase() === 'rest' ? 'zinc' : slot.color,
+                }
+              : slot
+          );
+          setSlotTagDraft(normalized);
+          commitScheduleUpdate(nextSlots);
+        };
+
+        const handleResetSchedule = () => {
+          soundManager.playClickPop();
+          const resetDefault = getDefaultWeeklyScheduleForSystem(currentSystem);
+          writeStoredWeeklyScheduleOverride(currentSystem.id, null);
+          const updatedSystems = systems.map((s) =>
+            s.id === currentSystem.id
+              ? { ...s, weeklySchedule: resetDefault, weeklySummary: '' }
+              : s
+          );
+          onUpdateSystems(updatedSystems);
+          if (activeSlotIdx !== null) {
+            setSlotTagDraft(resetDefault[activeSlotIdx]?.tag || '');
+          }
+        };
+
+        return (
+          <div className="rounded-2xl border border-white/[0.08] bg-[#121217] p-3.5 sm:p-4 shadow-sm">
+            {/* Clean 2-line Header: prevents cramped text collision on mobile */}
+            <div className="flex items-start justify-between gap-2 mb-2.5">
+              <div className="min-w-0">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#d4b26f] flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#d4b26f] shrink-0" />
+                  <span>Weekly Split &amp; Schedule</span>
+                </span>
+                <p className="text-[11px] font-medium text-zinc-400 mt-1 leading-snug">
+                  {displayedSummary}
+                </p>
               </div>
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-1.5 text-center">
-            {currentSystem.days.map((d, dIdx) => {
-              const palette = [
-                'border-[#d4b26f]/40 bg-[#d4b26f]/10 text-[#eed891]',
-                'border-emerald-500/30 bg-emerald-500/10 text-emerald-400',
-                'border-amber-500/30 bg-amber-500/10 text-amber-400',
-                'border-sky-500/30 bg-sky-500/10 text-sky-400',
-                'border-purple-500/30 bg-purple-500/10 text-purple-400',
-                'border-rose-500/30 bg-rose-500/10 text-rose-400',
-              ];
-              const colorClass = palette[dIdx % palette.length];
-              const cleanTitle = d.title.replace(/^Day\s*\d+:\s*/i, '');
-              return (
-                <div
-                  key={d.id}
-                  className={`rounded-xl border p-2 flex flex-col items-center justify-center min-h-[54px] ${colorClass}`}
-                >
-                  <span className="text-[10px] font-black uppercase tracking-wider">Day {dIdx + 1}</span>
-                  <span className="text-[11px] font-bold leading-tight mt-0.5 truncate w-full px-1" title={d.title}>
-                    {cleanTitle}
-                  </span>
-                  <span className="text-[9px] font-mono opacity-80 mt-0.5">
-                    {getAllEnabledExercisesForDay(d).length} Ex{d.hasVariations ? ' · 2x' : ''}
-                  </span>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundManager.playClickPop();
+                  const nextOpen = !isEditingSchedule;
+                  setIsEditingSchedule(nextOpen);
+                  if (nextOpen) {
+                    const focusIdx =
+                      selectedSlotIdx !== null
+                        ? selectedSlotIdx
+                        : todaySlotIdx >= 0
+                        ? todaySlotIdx
+                        : 0;
+                    setSelectedSlotIdx(focusIdx);
+                    setSlotTagDraft(scheduleSlots[focusIdx]?.tag || '');
+                  } else {
+                    setSelectedSlotIdx(null);
+                  }
+                }}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition cursor-pointer touch-manipulation ${
+                  isEditingSchedule || selectedSlotIdx !== null
+                    ? 'border-[#d4b26f]/60 bg-[#d4b26f]/15 text-[#eed891]'
+                    : 'border-white/10 bg-[#181820] text-zinc-300 hover:text-white hover:border-white/20'
+                }`}
+              >
+                {isEditingSchedule ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                    <span>Done</span>
+                  </>
+                ) : (
+                  <>
+                    <Pencil className="w-3 h-3" />
+                    <span>Customize</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Uniform 4-col mobile / 7-col desktop grid with fixed height & no multi-line stretching */}
+            <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5 text-center">
+              {scheduleSlots.map((slot, idx) => {
+                const isToday = idx === todaySlotIdx;
+                const isSelected = idx === activeSlotIdx;
+                const tileColors = getWeeklyScheduleTileClasses(slot.color);
+
+                return (
+                  <button
+                    key={slot.dayKey}
+                    type="button"
+                    onClick={() => selectSlotIndex(idx)}
+                    title={`${WEEKDAY_SLOTS_META[idx]?.fullName || slot.dayLabel}: ${slot.tag} (Tap to adjust)`}
+                    className={`relative rounded-xl border h-[60px] px-1.5 py-1.5 flex flex-col items-center justify-center transition cursor-pointer touch-manipulation active:scale-[0.97] ${tileColors} ${
+                      isSelected
+                        ? 'ring-2 ring-[#d4b26f] ring-offset-1 ring-offset-[#121217]'
+                        : isToday
+                        ? 'ring-1 ring-white/40'
+                        : 'hover:brightness-110'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider leading-none">
+                      <span>{slot.dayLabel}</span>
+                      {isToday && (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-[#eed891]"
+                          aria-label="Today"
+                        />
+                      )}
+                    </span>
+                    <span className="mt-1.5 w-full truncate text-[11px] sm:text-[10px] font-bold leading-tight">
+                      {slot.tag}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Interactive Per-Day & Whole-Week Shift Controls */}
+            {activeSlot && activeSlotIdx !== null && (
+              <div className="mt-3 rounded-xl border border-white/[0.08] bg-[#16161e] p-3 space-y-3 animate-in fade-in">
+                {/* Quick Whole-Week Shift + Swap + Start Linked Day */}
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] font-extrabold text-white">
+                      {WEEKDAY_SLOTS_META[activeSlotIdx]?.fullName || activeSlot.dayLabel}
+                    </span>
+                    {activeSlotIdx === todaySlotIdx && (
+                      <span className="rounded bg-[#d4b26f]/20 border border-[#d4b26f]/40 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-[#eed891]">
+                        Today
+                      </span>
+                    )}
+                    <div className="inline-flex items-center rounded-lg border border-white/10 bg-black/50 p-0.5 gap-0.5 ml-1">
+                      <button
+                        type="button"
+                        onClick={() => handleSwapActiveSlot(-1)}
+                        className="inline-flex items-center gap-0.5 rounded px-1.5 py-1 text-[10px] font-bold text-zinc-300 hover:bg-white/10 hover:text-white transition cursor-pointer"
+                        title="Swap with previous weekday"
+                      >
+                        <ChevronLeft className="w-3 h-3" />
+                        <span>Move</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSwapActiveSlot(1)}
+                        className="inline-flex items-center gap-0.5 rounded px-1.5 py-1 text-[10px] font-bold text-zinc-300 hover:bg-white/10 hover:text-white transition cursor-pointer"
+                        title="Swap with next weekday"
+                      >
+                        <span>Move</span>
+                        <ChevronRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {linkedTargetDay && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (linkedTargetDay.hasVariations && activeSlot.linkedVariant) {
+                            handleSelectDayVariant(linkedTargetDay.id, activeSlot.linkedVariant);
+                          }
+                          onSelectDayToStart(
+                            linkedTargetDay.id,
+                            linkedTargetDay.hasVariations
+                              ? activeSlot.linkedVariant || getDayVariant(linkedTargetDay)
+                              : undefined
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#d4b26f] px-2.5 py-1 text-[10px] font-black uppercase text-black hover:bg-[#e2c487] active:scale-95 transition cursor-pointer"
+                      >
+                        <Play className="w-3 h-3 fill-black stroke-none" />
+                        <span>Start {activeSlot.tag}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsEditingSchedule(false);
+                        setSelectedSlotIdx(null);
+                      }}
+                      className="flex h-6 w-6 items-center justify-center rounded-md bg-white/5 text-zinc-400 hover:text-white transition cursor-pointer"
+                      aria-label="Close schedule editor"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-              );
-            })}
+
+                {/* Shift entire week controls (when returning mid-week or after time off) */}
+                <div className="flex items-center justify-between gap-2 flex-wrap border-t border-white/[0.06] pt-2.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                    Shift Whole Week:
+                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => handleShiftSchedule(-1)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-black/50 px-2 py-1 text-[10px] font-bold text-zinc-200 hover:border-[#d4b26f]/50 hover:text-[#eed891] transition cursor-pointer"
+                      title="Shift all workouts 1 weekday earlier"
+                    >
+                      <ChevronLeft className="w-3 h-3" />
+                      <span>-1 Day</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleShiftSchedule(1)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-black/50 px-2 py-1 text-[10px] font-bold text-zinc-200 hover:border-[#d4b26f]/50 hover:text-[#eed891] transition cursor-pointer"
+                      title="Shift all workouts 1 weekday later (great when restarting on a new day)"
+                    >
+                      <span>+1 Day</span>
+                      <ChevronRight className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResetSchedule}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-black/50 px-2 py-1 text-[10px] font-bold text-zinc-400 hover:text-zinc-200 hover:border-white/25 transition cursor-pointer"
+                      title="Restore default schedule for this split"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Assign Chips from the Active Split + Boxing + Rest */}
+                <div className="space-y-1.5 border-t border-white/[0.06] pt-2.5">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                    Quick Assign to {WEEKDAY_SLOTS_META[activeSlotIdx]?.dayLabel}:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {quickPresets.map((preset) => {
+                      const isCurrentPreset =
+                        activeSlot.tag.toLowerCase() === preset.tag.toLowerCase();
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => handleApplyPreset(preset)}
+                          className={`rounded-lg border px-2 py-1 text-[11px] font-bold transition cursor-pointer ${
+                            isCurrentPreset
+                              ? 'border-[#d4b26f] bg-[#d4b26f] text-black font-black'
+                              : 'border-white/10 bg-black/50 text-zinc-200 hover:border-[#d4b26f]/50 hover:text-white'
+                          }`}
+                        >
+                          {preset.tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Custom Label & Color Picker */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-white/[0.06] pt-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1">
+                      Custom Day Label
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={18}
+                        value={slotTagDraft}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSlotTagDraft(val);
+                          if (val.trim()) {
+                            const nextSlots = scheduleSlots.map((slot, idx) =>
+                              idx === activeSlotIdx ? { ...slot, tag: val.trim() } : slot
+                            );
+                            commitScheduleUpdate(nextSlots);
+                          }
+                        }}
+                        onBlur={() => handleCommitCustomTag(slotTagDraft)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleCommitCustomTag(slotTagDraft);
+                          }
+                        }}
+                        placeholder="e.g. Chest A, Boxing, Rest"
+                        className="w-full rounded-lg border border-white/15 bg-black/60 px-2.5 py-1.5 text-xs font-bold text-white focus:border-[#d4b26f] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1.5">
+                      Tile Color
+                    </span>
+                    <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                      {WEEKLY_SCHEDULE_COLOR_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleChangeSlotColor(opt.id)}
+                          title={opt.label}
+                          aria-label={`${opt.label} color`}
+                          className={`h-6 w-6 rounded-md ${opt.swatchClass} transition cursor-pointer ${
+                            activeSlot.color === opt.id
+                              ? 'ring-2 ring-white ring-offset-2 ring-offset-[#16161e] scale-105'
+                              : 'opacity-70 hover:opacity-100'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Optional Weekly Subtitle Note when in Customize Mode */}
+                {isEditingSchedule && (
+                  <div className="border-t border-white/[0.06] pt-2.5">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1">
+                      Schedule Subtitle (Optional — blank uses auto count)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={72}
+                      value={effectiveSystem.weeklySummary || ''}
+                      onChange={(e) =>
+                        commitScheduleUpdate(scheduleSlots, e.target.value)
+                      }
+                      placeholder={autoSummary}
+                      className="w-full rounded-lg border border-white/15 bg-black/60 px-2.5 py-1.5 text-xs font-medium text-zinc-200 placeholder:text-zinc-500 focus:border-[#d4b26f] focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Program Selector Card */}
       <div className="rounded-2xl border border-white/[0.08] bg-[#121217] p-4 sm:p-5 shadow-sm">

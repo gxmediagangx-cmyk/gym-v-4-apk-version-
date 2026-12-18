@@ -86,14 +86,16 @@ service cloud.firestore {
 
     function isValidWorkoutSystem(data, userId, systemId) {
       return data.keys().hasAll(['ownerId', 'id', 'name', 'isCurrent', 'days', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'id', 'name', 'description', 'isCurrent', 'systemCreatedAt', 'days', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'id', 'name', 'description', 'isCurrent', 'systemCreatedAt', 'days', 'weeklySchedule', 'weeklySummary', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == userId
         && data.id is string && data.id == systemId && isValidId(data.id)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
         && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
         && data.isCurrent is bool
         && (!('systemCreatedAt' in data) || (data.systemCreatedAt is string && data.systemCreatedAt.size() <= 64))
-        && data.days is list && data.days.size() <= 20;
+        && data.days is list && data.days.size() <= 20
+        && (!('weeklySchedule' in data) || (data.weeklySchedule is list && data.weeklySchedule.size() <= 7 && (data.weeklySchedule.size() == 0 || data.weeklySchedule[0] is map)))
+        && (!('weeklySummary' in data) || (data.weeklySummary is string && data.weeklySummary.size() <= 300));
     }
 
     function isValidMealSystem(data, userId, systemId) {
@@ -358,7 +360,7 @@ service cloud.firestore {
           && incoming().id == existing().id
           && hasUpdatedTimestamps()
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'description', 'isCurrent', 'systemCreatedAt', 'days', 'updatedAt'
+            'name', 'description', 'isCurrent', 'systemCreatedAt', 'days', 'weeklySchedule', 'weeklySummary', 'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(systemId);
       }

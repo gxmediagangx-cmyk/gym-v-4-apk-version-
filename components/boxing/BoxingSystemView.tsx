@@ -64,6 +64,7 @@ interface BoxingSystemViewProps {
   onDeleteBoxingLog: (logId: string) => void;
   onUpdateSettings?: (updated: AppSettings) => void;
   onActiveSessionChange?: (isActive: boolean) => void;
+  timerForceOpenTrigger?: number;
 }
 
 export const BoxingSystemView: React.FC<BoxingSystemViewProps> = ({
@@ -75,6 +76,7 @@ export const BoxingSystemView: React.FC<BoxingSystemViewProps> = ({
   onDeleteBoxingLog,
   onUpdateSettings,
   onActiveSessionChange,
+  timerForceOpenTrigger: externalTimerForceOpenTrigger,
 }) => {
   const [boxingLogFilter, setBoxingLogFilter] = useState<'all' | 'default' | 'speed'>('all');
   const [activeWorkoutId, setActiveWorkoutId] = useState<string | null>(() => {
@@ -332,10 +334,64 @@ export const BoxingSystemView: React.FC<BoxingSystemViewProps> = ({
     soundManager.playClickPop();
   };
 
+  const effectiveForceOpenTrigger =
+    Math.max(forceOpenTimerTrigger || 0, externalTimerForceOpenTrigger || 0) || undefined;
+
+  const renderSharedBoxingTimer = () => {
+    if (settings.restTimerEnabled === false) return null;
+    return (
+      <BoxingRoundTimer
+        soundEnabled={settings.soundEnabled}
+        audioCuesEnabled={settings.boxingAudioCuesEnabled !== false}
+        activeConfig={timerConfig}
+        forceOpenTrigger={effectiveForceOpenTrigger}
+        defaultRoundSeconds={activeWorkout?.defaultRoundSeconds ?? 180}
+        defaultRestSeconds={activeWorkout?.defaultRestSeconds ?? 60}
+        onRoundComplete={handleTimerRoundComplete}
+        onToggleAudioCues={(val) =>
+          onUpdateSettings?.({ ...settings, boxingAudioCuesEnabled: val })
+        }
+        onStateChange={setLiveTimerState}
+        externalCommand={timerExternalCommand}
+        onSaveDefaults={(roundSec, restSec) => {
+          if (!activeWorkout) return;
+          const targetDrillId = liveTimerState?.drillId;
+          const nextWorkouts = workouts.map((w) => {
+            if (w.id !== activeWorkout.id) return w;
+            const nextDrills = targetDrillId
+              ? w.drills.map((d) =>
+                  d.id === targetDrillId
+                    ? {
+                        ...d,
+                        roundDurationSeconds: roundSec,
+                        restSeconds: restSec,
+                        rounds: d.rounds.map((r) => ({
+                          ...r,
+                          durationSeconds: roundSec,
+                          restSeconds: restSec,
+                        })),
+                      }
+                    : d
+                )
+              : w.drills;
+            return {
+              ...w,
+              defaultRoundSeconds: roundSec,
+              defaultRestSeconds: restSec,
+              drills: nextDrills,
+            };
+          });
+          onUpdateWorkouts(nextWorkouts);
+        }}
+      />
+    );
+  };
+
   // ============================================================================
   // ACTIVE BOXING WORKOUT SESSION VIEW
   // ============================================================================
-  if (activeWorkout) {
+  const renderActiveWorkoutView = () => {
+    if (!activeWorkout) return null;
     const totalRounds = activeWorkout.drills.reduce((acc, d) => acc + d.rounds.length, 0);
     const completedRounds = activeWorkout.drills.reduce(
       (acc, d) => acc + d.rounds.filter((r) => r.completed).length,
@@ -598,53 +654,6 @@ export const BoxingSystemView: React.FC<BoxingSystemViewProps> = ({
           </div>
         </div>
 
-        {/* Floating / Expandable Boxing Timer HUD (Hidden when idle & minimized, syncs with inline drill cards) */}
-        {settings.restTimerEnabled !== false && (
-          <BoxingRoundTimer
-            soundEnabled={settings.soundEnabled}
-            audioCuesEnabled={settings.boxingAudioCuesEnabled !== false}
-            activeConfig={timerConfig}
-            forceOpenTrigger={forceOpenTimerTrigger}
-            defaultRoundSeconds={activeWorkout.defaultRoundSeconds}
-            defaultRestSeconds={activeWorkout.defaultRestSeconds}
-            onRoundComplete={handleTimerRoundComplete}
-            onToggleAudioCues={(val) =>
-              onUpdateSettings?.({ ...settings, boxingAudioCuesEnabled: val })
-            }
-            onStateChange={setLiveTimerState}
-            externalCommand={timerExternalCommand}
-            onSaveDefaults={(roundSec, restSec) => {
-              const targetDrillId = liveTimerState?.drillId;
-              const nextWorkouts = workouts.map((w) => {
-                if (w.id !== activeWorkout.id) return w;
-                const nextDrills = targetDrillId
-                  ? w.drills.map((d) =>
-                      d.id === targetDrillId
-                        ? {
-                            ...d,
-                            roundDurationSeconds: roundSec,
-                            restSeconds: restSec,
-                            rounds: d.rounds.map((r) => ({
-                              ...r,
-                              durationSeconds: roundSec,
-                              restSeconds: restSec,
-                            })),
-                          }
-                        : d
-                    )
-                  : w.drills;
-                return {
-                  ...w,
-                  defaultRoundSeconds: roundSec,
-                  defaultRestSeconds: restSec,
-                  drills: nextDrills,
-                };
-              });
-              onUpdateWorkouts(nextWorkouts);
-            }}
-          />
-        )}
-
         {/* Boxing Drills List */}
         <div className="space-y-3">
           {activeWorkout.drills.map((drill, idx) => (
@@ -877,7 +886,7 @@ export const BoxingSystemView: React.FC<BoxingSystemViewProps> = ({
         )}
       </div>
     );
-  }
+  };
 
   // ============================================================================
   // BOXING HUB VIEW (2 Separated Sessions: Default Boxing & Speed Boxing)
@@ -893,7 +902,11 @@ export const BoxingSystemView: React.FC<BoxingSystemViewProps> = ({
   );
 
   return (
-    <div className="space-y-4 pb-32">
+    <>
+      {activeWorkout ? (
+        renderActiveWorkoutView()
+      ) : (
+        <div className="space-y-4 pb-32">
       {/* Hero Banner & New Routine CTA */}
       <div className="rounded-2xl border border-white/[0.08] bg-[#121217] p-4 sm:p-5 shadow-sm space-y-3">
         <div>
@@ -931,20 +944,6 @@ export const BoxingSystemView: React.FC<BoxingSystemViewProps> = ({
           </div>
         </div>
       </div>
-
-      {/* Floating Boxing Timer HUD (Hidden until opened or running) */}
-      {settings.restTimerEnabled !== false && (
-        <BoxingRoundTimer
-          soundEnabled={settings.soundEnabled}
-          audioCuesEnabled={settings.boxingAudioCuesEnabled !== false}
-          forceOpenTrigger={forceOpenTimerTrigger}
-          defaultRoundSeconds={180}
-          defaultRestSeconds={60}
-          onToggleAudioCues={(val) =>
-            onUpdateSettings?.({ ...settings, boxingAudioCuesEnabled: val })
-          }
-        />
-      )}
 
       {/* Boxing Routines List */}
       <div className="space-y-3">
@@ -1287,6 +1286,9 @@ export const BoxingSystemView: React.FC<BoxingSystemViewProps> = ({
             : undefined
         }
       />
-    </div>
+        </div>
+      )}
+      {renderSharedBoxingTimer()}
+    </>
   );
 };

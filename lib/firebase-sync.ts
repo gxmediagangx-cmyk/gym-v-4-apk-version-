@@ -658,6 +658,36 @@ class CloudSyncEngine {
     });
   }
 
+  private async migrateMealSystemsIfNeeded(
+    uid: string,
+    systems: MealSystem[]
+  ): Promise<MealSystem[]> {
+    const flagKey = `osama_migrated_nutrition_plan_v3_cloud_${uid}`;
+    const mealMigrated = localDb.ensureNewNutritionPlanV2(systems, flagKey, {
+      deferFlag: true,
+    });
+    if (!mealMigrated.migrated) {
+      localDb.markNutritionMigrationComplete(flagKey);
+      return systems;
+    }
+
+    let allUploaded = true;
+    for (const sys of mealMigrated.systems) {
+      try {
+        await this.upsertDoc(uid, 'mealSystems', sys.id, this.toMealSystemPayload(sys));
+      } catch (err) {
+        allUploaded = false;
+        console.warn('Could not upload migrated meal system yet:', sys.id, err);
+      }
+    }
+
+    if (allUploaded) {
+      localDb.markNutritionMigrationComplete(flagKey);
+    }
+
+    return mealMigrated.systems;
+  }
+
   private async executePendingItem(uid: string, item: PendingSyncItem): Promise<void> {
     switch (item.kind) {
       case 'settings': {
@@ -1414,6 +1444,12 @@ class CloudSyncEngine {
               }
             }
           }
+          if (refreshed.snapshot.mealSystems) {
+            refreshed.snapshot.mealSystems = await this.migrateMealSystemsIfNeeded(
+              uid,
+              refreshed.snapshot.mealSystems
+            );
+          }
           if (refreshed.snapshot.boxingWorkouts) {
             const boxingRes = localDb.ensureTwoBoxingSessions(
               refreshed.snapshot.boxingWorkouts,
@@ -1482,6 +1518,12 @@ class CloudSyncEngine {
               );
             }
           }
+        }
+        if (cloudSnapshot.mealSystems) {
+          cloudSnapshot.mealSystems = await this.migrateMealSystemsIfNeeded(
+            uid,
+            cloudSnapshot.mealSystems
+          );
         }
         if (cloudSnapshot.boxingWorkouts) {
           const boxingRes = localDb.ensureTwoBoxingSessions(
@@ -1561,6 +1603,12 @@ class CloudSyncEngine {
     try {
       const { cloudHasData, snapshot } = await this.pullCloudSnapshot(user.uid);
       if (cloudHasData) {
+        if (snapshot.mealSystems) {
+          snapshot.mealSystems = await this.migrateMealSystemsIfNeeded(
+            user.uid,
+            snapshot.mealSystems
+          );
+        }
         await this.persistSnapshotToLocal(snapshot);
         clearPendingBackupRestoreFlag();
         await this.withQueueLock(async () => {

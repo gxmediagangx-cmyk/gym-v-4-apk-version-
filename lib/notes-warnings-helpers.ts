@@ -94,6 +94,59 @@ export function migrateGymExerciseCuesFromNotes(systems: WorkoutSystem[]): {
   return { systems: updated, migrated };
 }
 
+function normalizeTextForComparison(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[•\-–—]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Separates legacy static cues or accidental exact/prefix cue duplicates out of
+ * temporary `BoxingDrill.notes` into permanent `comboOrCues`, preserving real user notes.
+ */
+export function migrateBoxingDrillCuesFromNotes(workouts: BoxingWorkout[]): {
+  workouts: BoxingWorkout[];
+  migrated: boolean;
+} {
+  let migrated = false;
+  const updated = workouts.map((workout) => ({
+    ...workout,
+    drills: workout.drills.map((drill) => {
+      const rawNotes = drill.notes?.trim();
+      if (!rawNotes) return drill;
+
+      const rawCombo = drill.comboOrCues?.trim();
+      if (rawCombo) {
+        const normNotes = normalizeTextForComparison(rawNotes);
+        const normCombo = normalizeTextForComparison(rawCombo);
+        if (normNotes && normNotes === normCombo) {
+          migrated = true;
+          return {
+            ...drill,
+            notes: undefined,
+          };
+        }
+        return drill;
+      }
+
+      if (rawNotes.startsWith('Target:') || rawNotes.includes('•')) {
+        migrated = true;
+        return {
+          ...drill,
+          comboOrCues: rawNotes,
+          notes: undefined,
+        };
+      }
+
+      return drill;
+    }),
+  }));
+
+  return { workouts: updated, migrated };
+}
+
 /**
  * Resets temporary pre-training/session `notes` when rolling into a new fitness day (after 5:00 AM),
  * while strictly preserving permanent `cues`, `comboOrCues`, `focusCombo`, and active caution `warning`s.

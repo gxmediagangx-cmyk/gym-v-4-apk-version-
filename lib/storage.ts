@@ -18,11 +18,21 @@ import {
   createSpeedBoxingWorkoutTemplate,
   reconcileBoxingLogsCleanup,
   reconcileBoxingWorkoutsCatalog,
+  reconcileDefaultBoxingRoutineUpdate,
 } from './boxing-helpers';
+import { mergeUpdatedWorkoutTemplatePreservingProgress } from './training-helpers';
 import {
+  migrateBoxingDrillCuesFromNotes,
   migrateGymExerciseCuesFromNotes,
   migrateRoutineCuesFromNotes,
 } from './notes-warnings-helpers';
+import {
+  cloneDefaultMealSystems,
+  hasLegacyNutritionDefaults,
+  isStandardDefaultMealId,
+  NUTRITION_PLAN_MIGRATION_FLAG_V3,
+  reconcileNutritionPlanDefaults,
+} from './nutrition-helpers';
 
 export const DEFAULT_DAILY_ROUTINES: DailyRoutineItem[] = [
   // MORNING ROUTINE
@@ -705,6 +715,7 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
       {
         id: 'day-low-chest-back',
         title: 'Chest & Back',
+        description: 'Rear delts trained with rope face pulls at the end of Chest & Back.',
         order: 1,
         exercises: [
           {
@@ -718,11 +729,12 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
           },
           {
             id: 'ex-low-cb-2-lat-pulldown',
-            name: 'Medium-Grip Lat Pulldown — overhand grip',
+            name: 'Medium-Grip Lat Pulldown',
             category: 'back',
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
+            cues: 'Medium overhand grip — control the stretch and pull elbows down smoothly.',
             sets: [],
           },
           {
@@ -736,25 +748,37 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
           },
           {
             id: 'ex-low-cb-4-seated-cable-row',
-            name: 'Seated Cable Row — close triangle handle, neutral grip',
+            name: 'Seated Cable Row — close/triangle grip',
             category: 'back',
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
+            cues: 'Close triangle grip — chest tall, drive elbows back smoothly.',
             sets: [],
           },
           {
             id: 'ex-low-cb-5-butterfly-machine',
-            name: 'Butterfly Machine',
+            name: 'Butterfly Machine — chest',
             category: 'chest',
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
+            cues: 'Controlled pec stretch and squeeze without rolling shoulders forward.',
             sets: [],
           },
           {
             id: 'ex-low-cb-6-single-arm-cable-row',
-            name: 'Single-Arm Cable Row — half-kneeling, D-handle, diagonal high-to-low pull',
+            name: 'Single-Arm Cable Row — kneeling diagonal pull',
+            category: 'back',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            cues: 'Kneeling with one knee down, D-handle — pull diagonally from the high cable toward your side.',
+            sets: [],
+          },
+          {
+            id: 'ex-low-cb-8-smith-shrug',
+            name: 'Smith Machine Shrugs',
             category: 'back',
             targetSets: 0,
             targetReps: 0,
@@ -763,20 +787,12 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
           },
           {
             id: 'ex-low-cb-7-rope-face-pull',
-            name: 'Rope Face Pull',
+            name: 'Rope Face Pulls',
             category: 'shoulders',
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
-            sets: [],
-          },
-          {
-            id: 'ex-low-cb-8-smith-shrug',
-            name: 'Smith Machine Shrug',
-            category: 'back',
-            targetSets: 0,
-            targetReps: 0,
-            defaultWeight: 0,
+            cues: 'Rear delts & upper back — pull rope toward forehead/ears with high elbows.',
             sets: [],
           },
         ],
@@ -784,20 +800,23 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
       {
         id: 'day-low-arms-shoulders',
         title: 'Arms & Shoulders',
+        description:
+          '8 reduced exercises (rear delts hit on Chest & Back; preacher curl & reverse pec deck excluded).',
         order: 2,
         exercises: [
           {
-            id: 'ex-low-as-1-machine-shoulder-press',
-            name: 'Machine Shoulder Press',
+            id: 'ex-low-as-1-db-shoulder-press',
+            name: 'Seated Dumbbell Shoulder Press',
             category: 'shoulders',
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
+            cues: 'Back supported upright — press smoothly overhead without flaring ribs.',
             sets: [],
           },
           {
             id: 'ex-low-as-2-db-lateral-raise',
-            name: 'Dumbbell Lateral Raise',
+            name: 'Dumbbell Lateral Raises',
             category: 'shoulders',
             targetSets: 0,
             targetReps: 0,
@@ -811,15 +830,7 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
-            sets: [],
-          },
-          {
-            id: 'ex-low-as-4-rope-triceps-pushdown',
-            name: 'Rope Triceps Pushdown',
-            category: 'arms',
-            targetSets: 0,
-            targetReps: 0,
-            defaultWeight: 0,
+            cues: 'Step ahead of cable stack for full stretch; keep elbow steady.',
             sets: [],
           },
           {
@@ -829,6 +840,17 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
+            cues: 'Brachialis and forearm thickness — neutral grip, zero body swing.',
+            sets: [],
+          },
+          {
+            id: 'ex-low-as-4-rope-triceps-pushdown',
+            name: 'Rope Triceps Pushdown',
+            category: 'arms',
+            targetSets: 0,
+            targetReps: 0,
+            defaultWeight: 0,
+            cues: 'Elbows tucked at sides; spread rope ends at full extension.',
             sets: [],
           },
           {
@@ -850,12 +872,13 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
             sets: [],
           },
           {
-            id: 'ex-low-as-8-behind-back-wrist-curl',
-            name: 'Behind-the-Back Cable Wrist Curl',
+            id: 'ex-low-as-8-front-cable-wrist-curl',
+            name: 'Cable Wrist Curl — triceps-pushdown position',
             category: 'arms',
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
+            cues: 'Performed in the triceps-pushdown cable position — curl wrists smoothly with forearms steady.',
             sets: [],
           },
         ],
@@ -867,11 +890,12 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
         exercises: [
           {
             id: 'ex-low-la-1-leg-extension',
-            name: 'Leg Extension',
+            name: 'Leg Extensions',
             category: 'legs',
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
+            cues: 'Working exercise, not just a warm-up — full quad squeeze and controlled lower.',
             sets: [],
           },
           {
@@ -885,7 +909,7 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
           },
           {
             id: 'ex-low-la-3-lying-leg-curl',
-            name: 'Lying Leg Curl',
+            name: 'Lying Leg Curls',
             category: 'legs',
             targetSets: 0,
             targetReps: 0,
@@ -893,12 +917,13 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
             sets: [],
           },
           {
-            id: 'ex-low-la-4-bulgarian-split-squat',
-            name: 'Bulgarian Split Squat — include only if it can be performed without big-toe pain',
+            id: 'ex-low-la-4-squats-on-rack',
+            name: 'Squats on Rack',
             category: 'legs',
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
+            cues: 'Controlled rack squats — keep your whole foot planted and brace your core.',
             sets: [],
           },
           {
@@ -917,11 +942,12 @@ export const DEFAULT_WORKOUT_SYSTEMS: WorkoutSystem[] = [
             targetSets: 0,
             targetReps: 0,
             defaultWeight: 0,
+            cues: 'Kneel with back to high cable, hold rope near head, curl ribs toward pelvis; keep hips mostly still.',
             sets: [],
           },
           {
             id: 'ex-low-la-7-hanging-leg-raise',
-            name: 'Hanging Leg Raise',
+            name: 'Hanging Leg Raises',
             category: 'core',
             targetSets: 0,
             targetReps: 0,
@@ -1014,7 +1040,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
     id: 'boxing-solo-bag-footwork',
     name: 'Boxing — Power, Speed, Fitness, and Abs',
     description:
-      'Default Boxing: Jump Rope, Bag Footwork Warm-Up, Medicine Ball Wall Throws, Weighted Shadow Boxing, Heavy-Bag Speed Bursts, Technique Combinations, Power Rounds, Fight-Pace Rounds, Battle-Rope Finisher, and Abs Circuit.',
+      'Default Friday Boxing: Jump Rope, Bag Warm-Up & Footwork, Rotational Ball Throws, Weighted Shadow Punches (1kg), Speed Bursts, Fight Combos, Power & Fight-Pace Rounds, 4× Battle Ropes, Boxing Abs, and Cool-Down.',
     mode: 'solo',
     defaultRoundSeconds: 120,
     defaultRestSeconds: 60,
@@ -1029,10 +1055,10 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         restSeconds: 30,
         intensity: 'fast',
         comboOrCues:
-          'Stay light on the balls of your feet jump low, relax your shoulders keep elbows close',
+          'Stay light on your feet; keep jumps low, shoulders relaxed, and elbows close.',
         partnerAlternativeName: 'Partner Jump Rope Pacing',
         partnerAlternativeCues:
-          '3 rounds × 1m (30s rest): R1 Basic bounces, R2 Boxer step, R3 Stepping jump.',
+          '3 × 1-min rounds (30s rest): R1 Basic bounce, R2 Boxer step, R3 Stepping jump.',
         rounds: [
           {
             id: 'br-fri-1-1',
@@ -1041,7 +1067,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             restSeconds: 30,
             completed: false,
             focusCombo:
-              'Round 1: Basic bounces. Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
+              'Round 1: Basic bounce — low jumps, relaxed shoulders, restart immediately after a trip.',
           },
           {
             id: 'br-fri-1-2',
@@ -1050,7 +1076,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             restSeconds: 30,
             completed: false,
             focusCombo:
-              'Round 2: Boxer step. Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
+              'Round 2: Boxer step — stay light on your feet with relaxed shoulders.',
           },
           {
             id: 'br-fri-1-3',
@@ -1059,13 +1085,13 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             restSeconds: 30,
             completed: false,
             focusCombo:
-              'Round 3: Stepping jump. Low jumps, relaxed shoulders, elbows close. Restart immediately after a trip.',
+              'Round 3: Stepping jump — keep jumps low and rhythmic.',
           },
         ],
       },
       {
         id: 'bdrill-fri-2',
-        name: 'Bag Footwork Warm-Up',
+        name: 'Bag Warm-Up & Footwork',
         category: 'bagwork',
         mode: 'solo',
         trackingMode: 'time',
@@ -1073,10 +1099,10 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         restSeconds: 45,
         intensity: 'technical',
         comboOrCues:
-          'Use both combinations through both rounds:\nJab → cross → pivot out\nSecond combination:\nJab → cross → lead hook → pivot out',
+          'Pivot cue: turn on the ball of your lead foot, move the rear foot around, and finish facing the bag.',
         partnerAlternativeName: 'Partner Glove Footwork & Pivot Drill',
         partnerAlternativeCues:
-          'R1 & R2: Jab → cross → pivot out and Jab → cross → lead hook → pivot out cleanly on partner gloves.',
+          'R1: Light jabs moving forward/backward + separate L-step. R2: Jab–cross pivot out & Jab–cross–lead hook pivot out.',
         rounds: [
           {
             id: 'br-fri-2-1',
@@ -1085,7 +1111,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             restSeconds: 45,
             completed: false,
             focusCombo:
-              'Round 1: Use both combinations. Pivot left ~45° on ball of lead foot after the last punch; let rear foot follow without crossing feet.',
+              'Round 1: Light jabs while moving forward and backward; practice the L-step separately.',
           },
           {
             id: 'br-fri-2-2',
@@ -1094,13 +1120,13 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             restSeconds: 45,
             completed: false,
             focusCombo:
-              'Round 2: Repeat both pivot-out combinations with relaxed hands back to guard.',
+              'Round 2: Jab–cross, pivot out, repeat; then jab–cross–lead hook, pivot out. Finish facing the bag.',
           },
         ],
       },
       {
         id: 'bdrill-fri-3',
-        name: 'Medicine ball wall throws',
+        name: 'Rotational Weighted-Ball Throws',
         category: 'shadowboxing',
         mode: 'solo',
         trackingMode: 'time',
@@ -1108,10 +1134,10 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         restSeconds: 45,
         intensity: 'power',
         comboOrCues:
-          'Target: Do two rounds in each direction — left, right, left, right (4 rounds total).',
-        partnerAlternativeName: 'Partner Medicine Ball Chest-Height Passes',
+          'Replaces cable power turns. Stand sideways to the wall, turn through your hips, throw the ball like a hook, catch it, reset, and repeat. Keep your back steady.',
+        partnerAlternativeName: 'Partner Rotational Wall / Chest Passes',
         partnerAlternativeCues:
-          'Stand sideways in boxing stance; rotate through feet, hips, and torso to fire rotational passes to partner (4 × 1m).',
+          'Stand sideways in boxing stance; turn through hips, throw like a hook, catch, reset (2 rounds each side: L, R, L, R).',
         rounds: [
           {
             id: 'br-fri-3-1',
@@ -1119,8 +1145,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 45,
             completed: false,
-            focusCombo:
-              'Stand sideways to the wall in boxing stance. Hold the ball near your rear hip. Turn through your feet, hips, and torso. Throw at chest height, catch, reset, repeat.\nCUE: Turn → throw → catch → reset. Keep your lower back steady.',
+            focusCombo: 'Round 1 (Left side): Turn through hips → hook throw → catch → reset.',
           },
           {
             id: 'br-fri-3-2',
@@ -1128,6 +1153,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 45,
             completed: false,
+            focusCombo: 'Round 2 (Right side): Turn through hips → hook throw → catch → reset.',
           },
           {
             id: 'br-fri-3-3',
@@ -1135,6 +1161,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 45,
             completed: false,
+            focusCombo: 'Round 3 (Left side): Keep back steady and snap through hips.',
           },
           {
             id: 'br-fri-3-4',
@@ -1142,13 +1169,14 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 45,
             completed: false,
+            focusCombo: 'Round 4 (Right side): Keep back steady and snap through hips.',
           },
         ],
       },
       {
         id: 'bdrill-1793385155797-2eku',
-        name: 'Weighted shadow boxing',
-        category: 'bagwork',
+        name: 'Weighted Shadow Punches',
+        category: 'shadowboxing',
         mode: 'solo',
         trackingMode: 'weight_time',
         defaultWeight: 1,
@@ -1156,10 +1184,12 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         restSeconds: 60,
         intensity: 'fast',
         comboOrCues:
-          "Punch smoothly at about 70% speed; hands return to guard, don't lock elbows.",
-        partnerAlternativeName: 'Partner Light Dumbbell / Mirror Shadowboxing',
+          'Use 1 kg dumbbells. Keep punches controlled with soft elbows; return hands cleanly to guard.',
+        warning:
+          'Shadowbox only — do NOT hit the bag with dumbbells. Put the dumbbells down before speed work.',
+        partnerAlternativeName: 'Partner Mirror Weighted Shadowboxing (1 kg)',
         partnerAlternativeCues:
-          'Mirror partner footwork with 1kg light weights at 70% crisp speed; keep hands returning to guard.',
+          'Mirror partner footwork with 1 kg dumbbells at controlled speed, soft elbows. No bag contact.',
         rounds: [
           {
             id: 'br-1793385155797-0',
@@ -1169,7 +1199,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             completed: false,
             weight: 1,
             targetWeight: 1,
-            focusCombo: 'Jab → cross',
+            focusCombo: 'Round 1: Jab–cross (1 kg DBs, controlled with soft elbows)',
           },
           {
             id: 'br-1793385155797-1',
@@ -1179,7 +1209,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             completed: false,
             weight: 1,
             targetWeight: 1,
-            focusCombo: 'Lead hook → rear hook',
+            focusCombo: 'Round 2: Lead and rear hooks (1 kg DBs, controlled with soft elbows)',
           },
           {
             id: 'br-1793385155797-2',
@@ -1189,7 +1219,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             completed: false,
             weight: 1,
             targetWeight: 1,
-            focusCombo: 'Lead uppercut → rear uppercut',
+            focusCombo: 'Round 3: Lead and rear uppercuts (1 kg DBs, put DBs down after round)',
           },
         ],
       },
@@ -1203,10 +1233,10 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         restSeconds: 60,
         intensity: 'fast',
         comboOrCues:
-          'HOW TO DO EACH ROUND:\n- 8 seconds: repeat the round’s combination fast and clean.\n- 7 seconds: stop punching, breathe, lightly reset.\n- Repeat 4 times.\nCUE: Fast and clean. Do not push the bag or lock your elbows.',
+          '4 bursts per round: ~8s fast, light unweighted punching + ~7s moving and resetting. Keep these punches fast and light; don’t lock your elbows.',
         partnerAlternativeName: 'Partner Mitts: Speed Burst Intervals',
         partnerAlternativeCues:
-          '4 × (8s fast clean combo on mitts + 7s reset): R1 1-1-2-1 | R2 1-2-1(body)-2(head) | R3 1-2(body)-3(head).',
+          '4 × (~8s fast light punches + ~7s reset): R1 1-1-2-1 | R2 1-2-1(body)-2(head) | R3 1-2(body)-3(head).',
         rounds: [
           {
             id: 'br-fri-4-1',
@@ -1214,7 +1244,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 1: Double jab → cross → jab.',
+            focusCombo: 'Round 1: Double jab–cross–jab',
           },
           {
             id: 'br-fri-4-2',
@@ -1222,7 +1252,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 2: Jab → cross → jab to body → cross to head.',
+            focusCombo: 'Round 2: Jab–cross–body jab–cross to the head',
           },
           {
             id: 'br-fri-4-3',
@@ -1230,13 +1260,13 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 3: Jab → cross to body → lead hook to head.',
+            focusCombo: 'Round 3: Jab–cross to the body–lead hook to the head',
           },
         ],
       },
       {
         id: 'bdrill-fri-5',
-        name: 'Heavy-Bag Technique Combinations',
+        name: 'Fight Combinations',
         category: 'bagwork',
         mode: 'solo',
         trackingMode: 'time',
@@ -1244,10 +1274,10 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         restSeconds: 60,
         intensity: 'technical',
         comboOrCues:
-          'Use medium power.\nSLIP CUE:\n- Their jab = slip right.\n- Their cross = slip left.\n- Slip small, hands up, then counter immediately.\nSHOVEL-HOOK CUE:\n- Stay close, rear elbow tucked, throw diagonally upward at ~45°, do not drop hand before punching.',
-        partnerAlternativeName: 'Partner Pads / Glove Slip-Counter Combos',
+          'Rotate through these 4 combinations across 3 rounds (focus on one at a time):\n• Jab–slip right–cross–lead hook–cross\n• Jab–cross–slip right–cross–lead hook\n• Jab–cross–slip right–cross\n• Jab–cross–jab–rear shovel hook to the body–jab\n\nOrthodox cue: slip right to the outside of an orthodox opponent’s lead jab. Keep the non-punching hand by your cheek. Don’t add an automatic L-step after every cross.',
+        partnerAlternativeName: 'Partner Pads / Live Slip-Right Counters',
         partnerAlternativeCues:
-          'Partner feeds light jabs/crosses so slips & rolls are reacted live (4 rounds × 2m).',
+          'Partner feeds orthodox lead jabs so slip-right exits and shovel-hook body counters stay sharp (3 × 2-min).',
         rounds: [
           {
             id: 'br-fri-5-1',
@@ -1256,7 +1286,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             restSeconds: 60,
             completed: false,
             focusCombo:
-              'Round 1: Jab → slip left to avoid cross → lead hook → cross',
+              'Round 1 (Rotate 1 & 2): Jab–slip right–cross–lead hook–cross | Jab–cross–slip right–cross–lead hook',
           },
           {
             id: 'br-fri-5-2',
@@ -1265,7 +1295,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             restSeconds: 60,
             completed: false,
             focusCombo:
-              'Round 2: Jab → cross → slip right to avoid their jab → cross → lead hook',
+              'Round 2 (Rotate 3 & 4): Jab–cross–slip right–cross | Jab–cross–jab–rear shovel hook to the body–jab',
           },
           {
             id: 'br-fri-5-3',
@@ -1274,16 +1304,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             restSeconds: 60,
             completed: false,
             focusCombo:
-              'Round 3: Jab → cross → roll right to avoid their jab → rear hook',
-          },
-          {
-            id: 'br-1793385685534-ow88',
-            roundNumber: 4,
-            durationSeconds: 120,
-            restSeconds: 60,
-            completed: false,
-            focusCombo:
-              'Round 4: Jab → cross → jab → rear shovel hook to head → jab',
+              'Round 3: Rotate all 4 fight combinations — non-punching hand stays glued to cheek.',
           },
         ],
       },
@@ -1297,10 +1318,10 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         restSeconds: 90,
         intensity: 'power',
         comboOrCues:
-          'CUE: Throw hard → hands back to guard → take one breath → repeat.',
+          'Use strong, balanced punches, then reset guard and breathe between combinations.',
         partnerAlternativeName: 'Partner Heavy Pad Power Rounds',
         partnerAlternativeCues:
-          'Throw hard controlled power combinations onto heavy Thai pads; breathe and reset guard between reps.',
+          'Throw balanced power combos onto heavy pads; reset guard and stance cleanly between combinations.',
         rounds: [
           {
             id: 'br-fri-6-1',
@@ -1308,8 +1329,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 90,
             completed: false,
-            focusCombo:
-              'Round 1: Rear cross → lead hook to body → lead hook to head → rear cross.',
+            focusCombo: 'Round 1: Cross–lead hook to the head–cross',
           },
           {
             id: 'br-fri-6-2',
@@ -1317,8 +1337,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 90,
             completed: false,
-            focusCombo:
-              'Round 2: Jab → rear shovel hook to body → lead hook to head.',
+            focusCombo: 'Round 2: Jab–rear shovel hook to the body–lead hook to the head',
           },
           {
             id: 'br-1793386000191-3biz',
@@ -1326,8 +1345,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 90,
             completed: false,
-            focusCombo:
-              'Round 3: Jab → cross → lead liver hook → rear cross to head.',
+            focusCombo: 'Round 3: Jab–cross–lead shovel hook to the body–rear cross to the head',
           },
         ],
       },
@@ -1341,10 +1359,10 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         restSeconds: 60,
         intensity: 'fast',
         comboOrCues:
-          'CUE: The 10 seconds are fast volume, not maximum power. Keep hands up. Make the last burst your fastest clean burst.',
+          'About every 30s, attack for 10s with the round’s listed combination, then move and reset with hands up.',
         partnerAlternativeName: 'Partner Technical Pace & Pressure Rounds',
         partnerAlternativeCues:
-          '20s controlled footwork & light jabs, 10s clean high-volume combos on mitts/gloves (repeat 4× per round).',
+          'Every 30s, burst for 10s with listed combo on mitts/gloves, then circle & reset for 20s.',
         rounds: [
           {
             id: 'br-fri-7-1',
@@ -1352,8 +1370,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 60,
             completed: false,
-            focusCombo:
-              'Round 1: 20s light jab and move → 10s double jab → cross. Repeat 4 times.',
+            focusCombo: 'Round 1: Every 30s → 10s Double jab–cross → 20s move & reset',
           },
           {
             id: 'br-fri-7-2',
@@ -1361,14 +1378,13 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 120,
             restSeconds: 60,
             completed: false,
-            focusCombo:
-              'Round 2: 20s light jab and move → 10s jab → cross → jab → cross. Repeat 4 times.',
+            focusCombo: 'Round 2: Every 30s → 10s Jab–cross–jab–cross → 20s move & reset',
           },
         ],
       },
       {
         id: 'bdrill-fri-8',
-        name: 'Battle-Rope Finisher',
+        name: 'Battle Ropes',
         category: 'conditioning',
         mode: 'solo',
         trackingMode: 'time',
@@ -1376,7 +1392,9 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         restSeconds: 60,
         intensity: 'conditioning',
         comboOrCues:
-          'WAVES CUE: Alternate your arms up and down, fast and steady.\nSLAMS CUE: Ropes up → slam down → knees soft → repeat. Do not lean back or use your lower back.',
+          'Alternate across 4 rounds:\n• Waves: arms move up and down one after the other.\n• Slams: lift both rope ends overhead, then slam them down while bending your knees.',
+        partnerAlternativeName: 'Battle Ropes (Solo Finisher)',
+        partnerAlternativeCues: 'Alternate Waves (R1, R3) and Slams (R2, R4) for 4 × 1-min rounds.',
         rounds: [
           {
             id: 'br-fri-8-1',
@@ -1384,7 +1402,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 1: Alternating waves',
+            focusCombo: 'Round 1: Alternating Waves',
           },
           {
             id: 'br-fri-8-2',
@@ -1392,13 +1410,29 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
-            focusCombo: 'Round 2: Double slams.',
+            focusCombo: 'Round 2: Overhead Double Slams (bend knees)',
+          },
+          {
+            id: 'br-fri-8-3',
+            roundNumber: 3,
+            durationSeconds: 60,
+            restSeconds: 60,
+            completed: false,
+            focusCombo: 'Round 3: Alternating Waves',
+          },
+          {
+            id: 'br-fri-8-4',
+            roundNumber: 4,
+            durationSeconds: 60,
+            restSeconds: 60,
+            completed: false,
+            focusCombo: 'Round 4: Overhead Double Slams (bend knees)',
           },
         ],
       },
       {
         id: 'bdrill-fri-9',
-        name: 'Decline-Bench Crunch',
+        name: 'Decline Crunch',
         category: 'conditioning',
         mode: 'solo',
         trackingMode: 'reps',
@@ -1406,6 +1440,9 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         roundDurationSeconds: 60,
         restSeconds: 60,
         intensity: 'conditioning',
+        comboOrCues: 'Boxing abs — curl spine smoothly without yanking neck.',
+        partnerAlternativeName: 'Decline Crunch',
+        partnerAlternativeCues: 'Controlled decline crunches — squeeze ribs down toward pelvis.',
         rounds: [
           {
             id: 'br-fri-9-1',
@@ -1429,7 +1466,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
       },
       {
         id: 'bdrill-fri-11',
-        name: 'Hanging leg raise',
+        name: 'Hanging Leg Raises',
         category: 'conditioning',
         mode: 'solo',
         trackingMode: 'reps',
@@ -1437,6 +1474,9 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         roundDurationSeconds: 60,
         restSeconds: 60,
         intensity: 'conditioning',
+        comboOrCues: 'Boxing abs — replaced static knees-up hold. Zero momentum swing.',
+        partnerAlternativeName: 'Hanging Leg Raises',
+        partnerAlternativeCues: 'Strict hanging leg raises — control both the lift and lower.',
         rounds: [
           {
             id: 'br-fri-11-1',
@@ -1460,7 +1500,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
       },
       {
         id: 'bdrill-fri-10',
-        name: 'Decline-Bench Russian Twist',
+        name: 'Russian Twists',
         category: 'conditioning',
         mode: 'solo',
         trackingMode: 'weight_reps',
@@ -1469,11 +1509,14 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         roundDurationSeconds: 60,
         restSeconds: 120,
         intensity: 'conditioning',
+        comboOrCues: 'Boxing abs — rotate torso deliberately with controlled balance.',
+        partnerAlternativeName: 'Russian Twists',
+        partnerAlternativeCues: 'Rotate shoulders and ribcage cleanly side to side.',
         rounds: [
           {
             id: 'br-fri-10-1',
             roundNumber: 1,
-            weight: 5,
+            weight: 10,
             reps: 18,
             targetWeight: 10,
             targetReps: 18,
@@ -1484,7 +1527,7 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
           {
             id: 'br-fri-10-2',
             roundNumber: 2,
-            weight: 5,
+            weight: 10,
             reps: 18,
             targetWeight: 10,
             targetReps: 18,
@@ -1495,38 +1538,62 @@ export const DEFAULT_BOXING_WORKOUTS: BoxingWorkout[] = [
         ],
       },
       {
-        id: 'bdrill-fri-12',
-        name: 'Standing weighted blade side bend',
+        id: 'bdrill-fri-13',
+        name: 'Flat Double Crunch',
         category: 'conditioning',
         mode: 'solo',
-        trackingMode: 'weight_reps',
-        defaultReps: 12,
-        defaultWeight: 10,
+        trackingMode: 'reps',
+        defaultReps: 18,
         roundDurationSeconds: 60,
         restSeconds: 60,
         intensity: 'conditioning',
+        comboOrCues: 'Keep this one flat on the floor/mat — NOT declined. Bring knees and chest together smoothly.',
+        partnerAlternativeName: 'Flat Double Crunch',
+        partnerAlternativeCues: 'Keep this one flat on the floor/mat, not declined.',
         rounds: [
           {
-            id: 'br-fri-12-1',
+            id: 'br-fri-13-1',
             roundNumber: 1,
-            reps: 12,
-            targetReps: 12,
-            weight: 20,
-            targetWeight: 20,
+            reps: 18,
+            targetReps: 18,
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
           },
           {
-            id: 'br-fri-12-2',
+            id: 'br-fri-13-2',
             roundNumber: 2,
-            reps: 12,
-            targetReps: 12,
-            weight: 20,
-            targetWeight: 10,
+            reps: 18,
+            targetReps: 18,
             durationSeconds: 60,
             restSeconds: 60,
             completed: false,
+          },
+        ],
+      },
+      {
+        id: 'bdrill-fri-14',
+        name: 'Cool-Down & Safety',
+        category: 'warmup',
+        mode: 'solo',
+        trackingMode: 'time',
+        roundDurationSeconds: 300,
+        restSeconds: 0,
+        intensity: 'technical',
+        comboOrCues:
+          'Finish with easy walking and light stretches. Always wrap your hands before bag rounds.',
+        warning: 'Stop if you feel sharp wrist, knuckle, or shoulder pain.',
+        partnerAlternativeName: 'Cool-Down Walk & Light Stretches',
+        partnerAlternativeCues:
+          'Easy walking + light shoulder, wrist, and hip stretches.',
+        rounds: [
+          {
+            id: 'br-fri-14-1',
+            roundNumber: 1,
+            durationSeconds: 300,
+            restSeconds: 0,
+            completed: false,
+            focusCombo: '5 min easy walking & light stretches (shoulders, wrists, hips).',
           },
         ],
       },
@@ -1734,7 +1801,7 @@ class LocalGymDatabase {
 
   ensureLowIntensityOsamaSplit(
     systems: WorkoutSystem[],
-    flagKey = 'osama_seeded_low_intensity_osama_v1'
+    flagKey = 'osama_seeded_low_intensity_osama_v2'
   ): { systems: WorkoutSystem[]; migrated: boolean } {
     if (!this.isBrowser) return { systems, migrated: false };
     const FLAG_KEY = flagKey;
@@ -1749,7 +1816,6 @@ class LocalGymDatabase {
     const template = DEFAULT_WORKOUT_SYSTEMS.find((s) => s.id === 'system-low-intensity-osama');
     if (!template) return { systems, migrated: false };
 
-    const cloneTemplate = (): WorkoutSystem => JSON.parse(JSON.stringify(template));
     const existingIdx = systems.findIndex(
       (s) =>
         s.id === 'system-low-intensity-osama' ||
@@ -1758,19 +1824,21 @@ class LocalGymDatabase {
 
     let updated: WorkoutSystem[];
     if (existingIdx >= 0) {
-      // Replace ONLY the earlier draft's exercise lists (days); keep all other splits untouched
+      // Upgrade ONLY Low Intensity Osama while preserving any saved sets/weights/notes; keep all other splits untouched
       updated = systems.map((s, idx) =>
         idx === existingIdx
-          ? {
-              ...s,
-              name: template.name,
-              days: cloneTemplate().days,
-            }
+          ? mergeUpdatedWorkoutTemplatePreservingProgress(s, template)
           : s
       );
     } else {
       // Append alongside existing splits without changing which split is current or touching history
-      updated = [...systems, { ...cloneTemplate(), isCurrent: false }];
+      updated = [
+        ...systems,
+        {
+          ...mergeUpdatedWorkoutTemplatePreservingProgress(undefined, template),
+          isCurrent: false,
+        },
+      ];
     }
 
     try {
@@ -1834,7 +1902,7 @@ class LocalGymDatabase {
       console.warn('Error reading workout systems', e);
     }
     try {
-      localStorage.setItem('osama_seeded_low_intensity_osama_v1', '1');
+      localStorage.setItem('osama_seeded_low_intensity_osama_v2', '1');
     } catch {
       // Ignore
     }
@@ -1864,15 +1932,69 @@ class LocalGymDatabase {
     }
   }
 
-  async loadMealSystems(): Promise<MealSystem[]> {
-    if (!this.isBrowser) return DEFAULT_MEAL_SYSTEMS;
+  markNutritionMigrationComplete(flagKey = NUTRITION_PLAN_MIGRATION_FLAG_V3): void {
+    if (!this.isBrowser) return;
+    try {
+      localStorage.setItem(flagKey, '1');
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  ensureNewNutritionPlanV2(
+    systems: MealSystem[],
+    flagKey = NUTRITION_PLAN_MIGRATION_FLAG_V3,
+    options?: { deferFlag?: boolean; forceIfLegacy?: boolean }
+  ): { systems: MealSystem[]; migrated: boolean } {
+    if (!this.isBrowser) return { systems, migrated: false };
+    let alreadyMigrated = false;
+    try {
+      alreadyMigrated = localStorage.getItem(flagKey) === '1';
+    } catch {
+      return { systems, migrated: false };
+    }
+
+    const hasLegacy = hasLegacyNutritionDefaults(systems);
+    const shouldForceLegacy = Boolean(options?.forceIfLegacy && hasLegacy);
+    if ((alreadyMigrated && !shouldForceLegacy) || !hasLegacy) {
+      if (!alreadyMigrated && !options?.deferFlag) {
+        this.markNutritionMigrationComplete(flagKey);
+      }
+      return { systems, migrated: false };
+    }
+
+    // Legacy defaults detected -> reconcile once while preserving user custom meals/options/state
+    const result = reconcileNutritionPlanDefaults(
+      systems,
+      DEFAULT_MEAL_SYSTEMS,
+      this.getDeletedMealIds()
+    );
+
+    if (!options?.deferFlag) {
+      this.markNutritionMigrationComplete(flagKey);
+    }
+
+    return { systems: result.systems, migrated: result.changed };
+  }
+
+  async loadMealSystemsWithMigrationInfo(): Promise<{
+    systems: MealSystem[];
+    migrated: boolean;
+  }> {
+    if (!this.isBrowser) {
+      return { systems: cloneDefaultMealSystems(DEFAULT_MEAL_SYSTEMS), migrated: false };
+    }
     try {
       // 1. Primary IndexedDB
       const idbVal = await get<MealSystem[]>('osama_meal_systems');
       if (idbVal && Array.isArray(idbVal) && idbVal.length > 0) {
-        const merged = await this.mergeCustomMealsVault(idbVal);
-        this.healMealStorage(merged);
-        return merged;
+        const migrated = this.ensureNewNutritionPlanV2(idbVal, NUTRITION_PLAN_MIGRATION_FLAG_V3, {
+          deferFlag: true,
+        });
+        const merged = await this.mergeCustomMealsVault(migrated.systems);
+        await this.healMealStorage(merged);
+        this.markNutritionMigrationComplete(NUTRITION_PLAN_MIGRATION_FLAG_V3);
+        return { systems: merged, migrated: migrated.migrated };
       }
 
       // 2. Primary LocalStorage
@@ -1880,18 +2002,26 @@ class LocalGymDatabase {
       if (lsVal) {
         const parsed = JSON.parse(lsVal);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const merged = await this.mergeCustomMealsVault(parsed);
-          this.healMealStorage(merged);
-          return merged;
+          const migrated = this.ensureNewNutritionPlanV2(parsed, NUTRITION_PLAN_MIGRATION_FLAG_V3, {
+            deferFlag: true,
+          });
+          const merged = await this.mergeCustomMealsVault(migrated.systems);
+          await this.healMealStorage(merged);
+          this.markNutritionMigrationComplete(NUTRITION_PLAN_MIGRATION_FLAG_V3);
+          return { systems: merged, migrated: migrated.migrated };
         }
       }
 
       // 3. Vault Backup in IndexedDB
       const vaultIdb = await get<MealSystem[]>('osama_vault_meal_systems');
       if (vaultIdb && Array.isArray(vaultIdb) && vaultIdb.length > 0) {
-        const merged = await this.mergeCustomMealsVault(vaultIdb);
-        this.healMealStorage(merged);
-        return merged;
+        const migrated = this.ensureNewNutritionPlanV2(vaultIdb, NUTRITION_PLAN_MIGRATION_FLAG_V3, {
+          deferFlag: true,
+        });
+        const merged = await this.mergeCustomMealsVault(migrated.systems);
+        await this.healMealStorage(merged);
+        this.markNutritionMigrationComplete(NUTRITION_PLAN_MIGRATION_FLAG_V3);
+        return { systems: merged, migrated: migrated.migrated };
       }
 
       // 4. Vault Backup in LocalStorage
@@ -1899,16 +2029,29 @@ class LocalGymDatabase {
       if (vaultLs) {
         const parsed = JSON.parse(vaultLs);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const merged = await this.mergeCustomMealsVault(parsed);
-          this.healMealStorage(merged);
-          return merged;
+          const migrated = this.ensureNewNutritionPlanV2(parsed, NUTRITION_PLAN_MIGRATION_FLAG_V3, {
+            deferFlag: true,
+          });
+          const merged = await this.mergeCustomMealsVault(migrated.systems);
+          await this.healMealStorage(merged);
+          this.markNutritionMigrationComplete(NUTRITION_PLAN_MIGRATION_FLAG_V3);
+          return { systems: merged, migrated: migrated.migrated };
         }
       }
     } catch (e) {
       console.warn('Error reading meal systems', e);
     }
-    // Fallback: merge with any custom meals stored in dedicated vault
-    return await this.mergeCustomMealsVault(DEFAULT_MEAL_SYSTEMS);
+    // Fallback: clone fresh defaults and merge with any custom meals stored in dedicated vault
+    const freshDefaults = cloneDefaultMealSystems(DEFAULT_MEAL_SYSTEMS);
+    const merged = await this.mergeCustomMealsVault(freshDefaults);
+    await this.healMealStorage(merged);
+    this.markNutritionMigrationComplete(NUTRITION_PLAN_MIGRATION_FLAG_V3);
+    return { systems: merged, migrated: false };
+  }
+
+  async loadMealSystems(): Promise<MealSystem[]> {
+    const res = await this.loadMealSystemsWithMigrationInfo();
+    return res.systems;
   }
 
   private getDeletedMealIds(): Set<string> {
@@ -1923,6 +2066,16 @@ class LocalGymDatabase {
       // Ignore
     }
     return new Set();
+  }
+
+  async clearDeletedMealIds(): Promise<void> {
+    if (!this.isBrowser) return;
+    try {
+      localStorage.removeItem('osama_deleted_meal_ids');
+      await set('osama_deleted_meal_ids', []);
+    } catch (e) {
+      console.warn('Error clearing deleted meal IDs', e);
+    }
   }
 
   async markMealAsDeleted(mealId: string): Promise<void> {
@@ -1946,8 +2099,7 @@ class LocalGymDatabase {
       mealSystems.forEach((s) => {
         s.meals.forEach((m) => {
           if (deletedSet.has(m.id)) return; // Explicitly deleted
-          const isStandardDefault =
-            m.id.startsWith('m-day-') || m.id.startsWith('m-night-');
+          const isStandardDefault = isStandardDefaultMealId(m.id);
           if (m.isCustom || !isStandardDefault) {
             if (!customMeals.some((cm) => cm.id === m.id)) {
               customMeals.push({ ...m, isCustom: true });
@@ -1994,13 +2146,17 @@ class LocalGymDatabase {
       let customMeals: Meal[] | null = null;
       const idbVal = await get<Meal[]>('osama_custom_meals_vault');
       if (idbVal && Array.isArray(idbVal)) {
-        customMeals = idbVal.filter((cm) => !deletedSet.has(cm.id));
+        customMeals = idbVal.filter(
+          (cm) => !deletedSet.has(cm.id) && (Boolean(cm.isCustom) || !isStandardDefaultMealId(cm.id))
+        );
       } else {
         const lsVal = localStorage.getItem('osama_custom_meals_vault');
         if (lsVal) {
           const parsed = JSON.parse(lsVal);
           if (Array.isArray(parsed)) {
-            customMeals = parsed.filter((cm) => !deletedSet.has(cm.id));
+            customMeals = parsed.filter(
+              (cm) => !deletedSet.has(cm.id) && (Boolean(cm.isCustom) || !isStandardDefaultMealId(cm.id))
+            );
           }
         }
       }
@@ -2243,14 +2399,43 @@ class LocalGymDatabase {
     };
   }
 
+  ensureDefaultBoxingUpdated(
+    workouts: BoxingWorkout[],
+    flagKey = 'osama_updated_default_boxing_v3'
+  ): { workouts: BoxingWorkout[]; migrated: boolean } {
+    if (!this.isBrowser) return { workouts, migrated: false };
+    try {
+      if (localStorage.getItem(flagKey) === '1') {
+        return { workouts, migrated: false };
+      }
+    } catch {
+      return { workouts, migrated: false };
+    }
+
+    const defaultTemplate =
+      DEFAULT_BOXING_WORKOUTS.find((w) => w.id === 'boxing-solo-bag-footwork') ||
+      DEFAULT_BOXING_WORKOUTS[0];
+    const result = reconcileDefaultBoxingRoutineUpdate(workouts, defaultTemplate);
+
+    try {
+      localStorage.setItem(flagKey, '1');
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    return { workouts: result.workouts, migrated: result.changed };
+  }
+
   async loadBoxingWorkouts(): Promise<BoxingWorkout[]> {
     if (!this.isBrowser) return DEFAULT_BOXING_WORKOUTS;
     try {
       const processRaw = (raw: BoxingWorkout[]) => {
         const reconciled = this.ensureTwoBoxingSessions(raw);
-        const normalized = this.normalizeBoxingWorkouts(reconciled.workouts);
-        this.healBoxingStorage(normalized);
-        return normalized;
+        const defaultUpdated = this.ensureDefaultBoxingUpdated(reconciled.workouts);
+        const normalized = this.normalizeBoxingWorkouts(defaultUpdated.workouts);
+        const separated = migrateBoxingDrillCuesFromNotes(normalized);
+        this.healBoxingStorage(separated.workouts);
+        return separated.workouts;
       };
 
       // 1. Primary IndexedDB
@@ -2287,6 +2472,7 @@ class LocalGymDatabase {
     }
     try {
       localStorage.setItem('osama_reconciled_boxing_v2', '1');
+      localStorage.setItem('osama_updated_default_boxing_v3', '1');
     } catch {
       // Ignore
     }
@@ -2459,15 +2645,64 @@ class LocalGymDatabase {
   }
 
 
-  // Restore from imported JSON (non-destructive merge: keeps items missing from backup, updates matching items, appends new items)
-  async importFullBackup(jsonText: string): Promise<boolean> {
+  inspectBackupSummary(jsonText: string): {
+    valid: boolean;
+    workoutSystemsCount: number;
+    workoutLogsCount: number;
+    boxingWorkoutsCount: number;
+    boxingLogsCount: number;
+    mealSystemsCount: number;
+    nutritionLogsCount: number;
+    walkingSessionsCount: number;
+    dailyRoutinesCount: number;
+    routineLogsCount: number;
+    hasSettings: boolean;
+  } | null {
     try {
       const data = JSON.parse(jsonText);
-      if (data.settings && typeof data.settings === 'object') {
+      if (!data || typeof data !== 'object') return null;
+      return {
+        valid: true,
+        workoutSystemsCount: Array.isArray(data.workoutSystems) ? data.workoutSystems.length : 0,
+        workoutLogsCount: Array.isArray(data.workoutLogs) ? data.workoutLogs.length : 0,
+        boxingWorkoutsCount: Array.isArray(data.boxingWorkouts) ? data.boxingWorkouts.length : 0,
+        boxingLogsCount: Array.isArray(data.boxingLogs) ? data.boxingLogs.length : 0,
+        mealSystemsCount: Array.isArray(data.mealSystems) ? data.mealSystems.length : 0,
+        nutritionLogsCount: Array.isArray(data.nutritionLogs) ? data.nutritionLogs.length : 0,
+        walkingSessionsCount: Array.isArray(data.walkingSessions) ? data.walkingSessions.length : 0,
+        dailyRoutinesCount: Array.isArray(data.dailyRoutines) ? data.dailyRoutines.length : 0,
+        routineLogsCount: Array.isArray(data.routineLogs) ? data.routineLogs.length : 0,
+        hasSettings: Boolean(data.settings && typeof data.settings === 'object'),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // Restore from imported JSON (non-destructive merge: keeps items missing from backup, updates matching items, appends new items)
+  async importFullBackup(
+    jsonText: string,
+    options: {
+      includeSettings?: boolean;
+      includeWorkouts?: boolean;
+      includeBoxing?: boolean;
+      includeNutrition?: boolean;
+      includeRoutinesAndWalks?: boolean;
+    } = {}
+  ): Promise<boolean> {
+    const includeSettings = options.includeSettings !== false;
+    const includeWorkouts = options.includeWorkouts !== false;
+    const includeBoxing = options.includeBoxing !== false;
+    const includeNutrition = options.includeNutrition !== false;
+    const includeRoutinesAndWalks = options.includeRoutinesAndWalks !== false;
+
+    try {
+      const data = JSON.parse(jsonText);
+      if (includeSettings && data.settings && typeof data.settings === 'object') {
         const existingSettings = await this.loadSettings();
         await this.saveSettings({ ...existingSettings, ...data.settings });
       }
-      if (Array.isArray(data.workoutSystems)) {
+      if (includeWorkouts && Array.isArray(data.workoutSystems)) {
         const existing = await this.loadWorkoutSystems();
         const incomingHasCurrent = data.workoutSystems.some((s: WorkoutSystem) => s.isCurrent);
         const incomingIds = new Set(data.workoutSystems.map((s: WorkoutSystem) => s.id));
@@ -2479,7 +2714,7 @@ class LocalGymDatabase {
         );
         await this.saveWorkoutSystems(merged);
       }
-      if (Array.isArray(data.mealSystems)) {
+      if (includeNutrition && Array.isArray(data.mealSystems)) {
         const existing = await this.loadMealSystems();
         const incomingHasCurrent = data.mealSystems.some((m: MealSystem) => m.isCurrent);
         const incomingIds = new Set(data.mealSystems.map((m: MealSystem) => m.id));
@@ -2491,19 +2726,19 @@ class LocalGymDatabase {
         );
         await this.saveMealSystems(merged);
       }
-      if (Array.isArray(data.walkingSessions)) {
+      if (includeRoutinesAndWalks && Array.isArray(data.walkingSessions)) {
         const existing = await this.loadWalkingSessions();
         await this.saveWalkingSessions(
           mergeByKey(existing, data.walkingSessions as WalkingSession[], (w) => w.id)
         );
       }
-      if (Array.isArray(data.workoutLogs)) {
+      if (includeWorkouts && Array.isArray(data.workoutLogs)) {
         const existing = await this.loadWorkoutLogs();
         await this.saveWorkoutLogs(
           mergeByKey(existing, data.workoutLogs as CompletedSessionLog[], (l) => l.id)
         );
       }
-      if (Array.isArray(data.boxingWorkouts)) {
+      if (includeBoxing && Array.isArray(data.boxingWorkouts)) {
         const existing = await this.loadBoxingWorkouts();
         const merged = mergeByKey(existing, data.boxingWorkouts as BoxingWorkout[], (w) => w.id);
         const defaultTemplate =
@@ -2513,9 +2748,12 @@ class LocalGymDatabase {
           defaultWorkout: defaultTemplate,
           speedWorkout: createSpeedBoxingWorkoutTemplate(),
         });
-        await this.saveBoxingWorkouts(this.normalizeBoxingWorkouts(reconciled.workouts));
+        const separated = migrateBoxingDrillCuesFromNotes(
+          this.normalizeBoxingWorkouts(reconciled.workouts)
+        );
+        await this.saveBoxingWorkouts(separated.workouts);
       }
-      if (Array.isArray(data.boxingLogs)) {
+      if (includeBoxing && Array.isArray(data.boxingLogs)) {
         const existing = await this.loadBoxingLogs();
         const mergedLogs = mergeByKey(
           existing,
@@ -2525,19 +2763,19 @@ class LocalGymDatabase {
         const cleanedLogs = reconcileBoxingLogsCleanup(mergedLogs);
         await this.saveBoxingLogs(cleanedLogs.logs);
       }
-      if (Array.isArray(data.nutritionLogs)) {
+      if (includeNutrition && Array.isArray(data.nutritionLogs)) {
         const existing = await this.loadNutritionLogs();
         await this.saveNutritionLogs(
           mergeByKey(existing, data.nutritionLogs as CompletedNutritionLog[], (l) => l.date || l.id)
         );
       }
-      if (Array.isArray(data.routineLogs)) {
+      if (includeRoutinesAndWalks && Array.isArray(data.routineLogs)) {
         const existing = await this.loadRoutineLogs();
         await this.saveRoutineLogs(
           mergeByKey(existing, data.routineLogs as CompletedRoutineLog[], (l) => l.date || l.id)
         );
       }
-      if (Array.isArray(data.dailyRoutines)) {
+      if (includeRoutinesAndWalks && Array.isArray(data.dailyRoutines)) {
         const existing = await this.loadDailyRoutines();
         await this.saveDailyRoutines(
           mergeByKey(existing, data.dailyRoutines as DailyRoutineItem[], (r) => r.id)

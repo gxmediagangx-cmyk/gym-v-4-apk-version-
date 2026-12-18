@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CompletedSessionLog,
   CompletedBoxingLog,
   CompletedNutritionLog,
   CompletedRoutineLog,
+  DailyRoutineItem,
   MealSystem,
   WalkingSession,
   WorkoutSystem,
@@ -43,6 +44,7 @@ import {
   AlertTriangle,
   TrendingUp,
   HardDriveDownload,
+  BarChart3,
 } from 'lucide-react';
 import { formatSafeDate, formatSafeNumber } from '@/lib/utils';
 import { soundManager } from '@/lib/sound';
@@ -52,12 +54,16 @@ import {
   getSessionVibeDisplay,
   shouldSuggestBackup,
 } from '@/lib/training-helpers';
+import { StreaksDashboard } from './StreaksDashboard';
 
 interface HistoryViewProps {
   workoutLogs: CompletedSessionLog[];
   boxingLogs?: CompletedBoxingLog[];
   nutritionLogs?: CompletedNutritionLog[];
   routineLogs?: CompletedRoutineLog[];
+  routines?: DailyRoutineItem[];
+  handGripReps?: number;
+  dailyMetricsRevision?: number;
   mealSystems?: MealSystem[];
   workoutSystems?: WorkoutSystem[];
   walkingSessions?: WalkingSession[];
@@ -67,6 +73,8 @@ interface HistoryViewProps {
   onDeleteNutritionLog?: (logId: string) => void;
   onDeleteRoutineLog?: (logId: string) => void;
   onOpenSettingsBackup?: () => void;
+  activeSubTab?: 'overview' | 'streaks';
+  onSubTabChange?: (tab: 'overview' | 'streaks') => void;
 }
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
@@ -74,6 +82,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   boxingLogs = [],
   nutritionLogs = [],
   routineLogs = [],
+  routines = [],
+  handGripReps = 0,
+  dailyMetricsRevision = 0,
   mealSystems = [],
   workoutSystems = [],
   walkingSessions = [],
@@ -83,20 +94,39 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onDeleteNutritionLog,
   onDeleteRoutineLog,
   onOpenSettingsBackup,
+  activeSubTab,
+  onSubTabChange,
 }) => {
   const todayKey = getTodayDateKey();
+  const [internalSubTab, setInternalSubTab] = useState<'overview' | 'streaks'>('overview');
+  const currentSubTab = activeSubTab ?? internalSubTab;
+  const handleSubTabSelect = (tab: 'overview' | 'streaks') => {
+    soundManager.playClickPop();
+    setInternalSubTab(tab);
+    onSubTabChange?.(tab);
+  };
 
-  // Collect all unique date keys from workouts, boxing, nutrition, routines, and today
+  // Collect all unique date keys from workouts, boxing, nutrition, routines, walks, and today
   const sortedDateKeys = useMemo(() => {
     const allDateKeysSet = new Set<string>([todayKey]);
     workoutLogs.forEach((l) => allDateKeysSet.add(toLocalDateKey(l.completedAt)));
     boxingLogs.forEach((b) => allDateKeysSet.add(toLocalDateKey(b.completedAt)));
     nutritionLogs.forEach((n) => allDateKeysSet.add(n.date));
     routineLogs.forEach((r) => allDateKeysSet.add(r.date));
+    walkingSessions.forEach((w) => allDateKeysSet.add(w.date));
     return Array.from(allDateKeysSet).sort((a, b) => b.localeCompare(a));
-  }, [todayKey, workoutLogs, boxingLogs, nutritionLogs, routineLogs]);
+  }, [todayKey, workoutLogs, boxingLogs, nutritionLogs, routineLogs, walkingSessions]);
 
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
+  const prevTodayKeyRef = useRef(todayKey);
+  useEffect(() => {
+    if (prevTodayKeyRef.current !== todayKey) {
+      if (selectedDateKey === prevTodayKeyRef.current) {
+        setSelectedDateKey(todayKey);
+      }
+      prevTodayKeyRef.current = todayKey;
+    }
+  }, [todayKey, selectedDateKey]);
   const [copiedHistoryType, setCopiedHistoryType] = useState<'gym' | 'nutrition' | 'routines' | 'combined' | null>(null);
   const [showReportPreview, setShowReportPreview] = useState(true);
   const [historyFilter, setHistoryFilter] = useState<'all' | 'gym' | 'boxing' | 'nutrition' | 'routines'>('all');
@@ -134,33 +164,38 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     workoutLogs.length + boxingLogs.length + nutritionLogs.length + routineLogs.length;
   const showBackupReminder = shouldSuggestBackup(lastBackupIso, totalLogsCount);
 
-  const dailyReportText = useMemo(
-    () =>
-      generateDailyReportText({
-        dateKey: selectedDateKey,
-        userName,
-        unit,
-        workoutLogs,
-        boxingLogs,
-        nutritionLogs,
-        routineLogs,
-        currentMealSystem,
-        workoutSystems,
-        walkingSessions,
-      }),
-    [
-      selectedDateKey,
+  const dailyReportText = useMemo(() => {
+    // Include dailyMetricsRevision so edits to Wake-Up Time / Sleep / Weight refresh preview immediately
+    void dailyMetricsRevision;
+    return generateDailyReportText({
+      dateKey: selectedDateKey,
       userName,
       unit,
       workoutLogs,
       boxingLogs,
       nutritionLogs,
       routineLogs,
+      routines,
+      handGripReps,
       currentMealSystem,
       workoutSystems,
       walkingSessions,
-    ]
-  );
+    });
+  }, [
+    selectedDateKey,
+    userName,
+    unit,
+    workoutLogs,
+    boxingLogs,
+    nutritionLogs,
+    routineLogs,
+    routines,
+    handGripReps,
+    dailyMetricsRevision,
+    currentMealSystem,
+    workoutSystems,
+    walkingSessions,
+  ]);
 
   const handleCopyGymReport = async () => {
     const text = generateGymReportText({
@@ -183,6 +218,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     const text = generateNutritionReportText({
       dateKey: selectedDateKey,
       userName,
+      unit,
       nutritionLogs,
       currentMealSystem,
       walkingSessions,
@@ -199,6 +235,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     const text = generateRoutinesReportText({
       dateKey: selectedDateKey,
       userName,
+      routines,
+      handGripReps,
       routineLogs,
     });
     const success = await copyTextToClipboard(text);
@@ -218,6 +256,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       boxingLogs,
       nutritionLogs,
       routineLogs,
+      routines,
+      handGripReps,
       currentMealSystem,
       workoutSystems,
       walkingSessions,
@@ -233,8 +273,56 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
   return (
     <div className="space-y-4 pb-32">
-      {/* 4 Summary Telemetry Cards: Gym Workouts | Boxing Sessions | Nutrition Days | Routines */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      {/* Analytics Sub-Tab Switcher: Reports & Logs vs Streaks & Graph */}
+      <div
+        role="tablist"
+        aria-label="Analytics view switcher"
+        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/[0.08] bg-[#121217] p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={currentSubTab === 'overview'}
+          onClick={() => handleSubTabSelect('overview')}
+          className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-extrabold transition cursor-pointer touch-manipulation ${
+            currentSubTab === 'overview'
+              ? 'bg-[#d4b26f] text-black shadow-sm'
+              : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
+          }`}
+        >
+          <FileText className="w-4 h-4 shrink-0" />
+          <span>Reports & Logs</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={currentSubTab === 'streaks'}
+          onClick={() => handleSubTabSelect('streaks')}
+          className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-extrabold transition cursor-pointer touch-manipulation ${
+            currentSubTab === 'streaks'
+              ? 'bg-[#d4b26f] text-black shadow-sm'
+              : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4 shrink-0" />
+          <span>Streaks & Graph</span>
+        </button>
+      </div>
+
+      {currentSubTab === 'streaks' ? (
+        <StreaksDashboard
+          workoutLogs={workoutLogs}
+          boxingLogs={boxingLogs}
+          nutritionLogs={nutritionLogs}
+          routineLogs={routineLogs}
+          walkingSessions={walkingSessions}
+          weightUnit={unit}
+        />
+      ) : (
+        <>
+          {/* 4 Summary Telemetry Cards: Gym Workouts | Boxing Sessions | Nutrition Days | Routines */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <div className="rounded-2xl border border-white/[0.07] bg-[#121217] p-2.5 sm:p-3 text-center">
           <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
             Gym Done
@@ -504,7 +592,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   nutritionLogs,
                   currentMealSystem,
                   workoutSystems,
-                  routineLogs
+                  routineLogs,
+                  walkingSessions,
+                  routines,
+                  handGripReps
                 );
                 soundManager.playClickPop();
               }}
@@ -1173,6 +1264,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             })
           )}
         </div>
+      )}
+        </>
       )}
     </div>
   );

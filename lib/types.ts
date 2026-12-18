@@ -51,6 +51,26 @@ export interface WorkoutDay {
   activeVariant?: 'session1' | 'session2';
 }
 
+export type WeeklyScheduleColor =
+  | 'gold'
+  | 'emerald'
+  | 'amber'
+  | 'sky'
+  | 'red'
+  | 'violet'
+  | 'zinc';
+
+export type WeekdayKey = 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat';
+
+export interface WeeklyScheduleSlot {
+  dayKey: WeekdayKey;
+  dayLabel: string;
+  tag: string;
+  color: WeeklyScheduleColor;
+  linkedDayId?: string;
+  linkedVariant?: 'session1' | 'session2';
+}
+
 export interface WorkoutSystem {
   id: string;
   name: string; // e.g. "Osama's Aesthetic Hypertrophy Split"
@@ -58,6 +78,8 @@ export interface WorkoutSystem {
   isCurrent: boolean;
   createdAt: string;
   days: WorkoutDay[];
+  weeklySchedule?: WeeklyScheduleSlot[];
+  weeklySummary?: string;
 }
 
 export type SessionVibe = 'strong' | 'tired' | 'rushed' | 'deload';

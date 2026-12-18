@@ -12,6 +12,7 @@ import {
   getBoxingSessionKind,
   reconcileBoxingLogsCleanup,
   reconcileBoxingWorkoutsCatalog,
+  reconcileDefaultBoxingRoutineUpdate,
 } from './boxing-helpers.ts';
 import type { BoxingWorkout, CompletedBoxingLog } from './types.ts';
 
@@ -277,3 +278,123 @@ test('wall-clock timer math and audio cue threshold crossing work reliably acros
     null
   );
 });
+
+test('reconcileDefaultBoxingRoutineUpdate updates Default Boxing drills, keeps Speed Boxing untouched, and preserves weights/notes', () => {
+  const existingDefault: BoxingWorkout = {
+    id: DEFAULT_BOXING_WORKOUT_ID,
+    name: 'Boxing — Power, Speed, Fitness, and Abs',
+    description: 'Old',
+    mode: 'solo',
+    defaultRoundSeconds: 120,
+    defaultRestSeconds: 60,
+    drills: [
+      {
+        id: 'bdrill-fri-1',
+        name: 'Jump Rope',
+        category: 'warmup',
+        mode: 'solo',
+        trackingMode: 'time',
+        roundDurationSeconds: 60,
+        restSeconds: 30,
+        intensity: 'fast',
+        notes: 'Check wrist tape today',
+        rounds: [{ id: 'br-fri-1-1', roundNumber: 1, durationSeconds: 60, restSeconds: 30, completed: false }],
+      },
+      {
+        id: 'bdrill-fri-10',
+        name: 'Decline-Bench Russian Twist',
+        category: 'conditioning',
+        mode: 'solo',
+        trackingMode: 'weight_reps',
+        defaultWeight: 15,
+        defaultReps: 20,
+        roundDurationSeconds: 60,
+        restSeconds: 120,
+        intensity: 'conditioning',
+        rounds: [
+          { id: 'br-fri-10-1', roundNumber: 1, weight: 15, targetWeight: 15, reps: 20, targetReps: 20, durationSeconds: 60, restSeconds: 120, completed: false },
+        ],
+      },
+      {
+        id: 'bdrill-fri-12',
+        name: 'Standing weighted blade side bend',
+        category: 'conditioning',
+        mode: 'solo',
+        trackingMode: 'weight_reps',
+        defaultWeight: 20,
+        defaultReps: 12,
+        roundDurationSeconds: 60,
+        restSeconds: 60,
+        intensity: 'conditioning',
+        rounds: [],
+      },
+    ],
+  };
+
+  const updatedTemplate: BoxingWorkout = {
+    id: DEFAULT_BOXING_WORKOUT_ID,
+    name: 'Boxing — Power, Speed, Fitness, and Abs',
+    description: 'New Default Friday Boxing',
+    mode: 'solo',
+    defaultRoundSeconds: 120,
+    defaultRestSeconds: 60,
+    drills: [
+      {
+        id: 'bdrill-fri-1',
+        name: 'Jump Rope',
+        category: 'warmup',
+        mode: 'solo',
+        trackingMode: 'time',
+        roundDurationSeconds: 60,
+        restSeconds: 30,
+        intensity: 'fast',
+        rounds: [{ id: 'br-fri-1-1', roundNumber: 1, durationSeconds: 60, restSeconds: 30, completed: false }],
+      },
+      {
+        id: 'bdrill-fri-10',
+        name: 'Russian Twists',
+        category: 'conditioning',
+        mode: 'solo',
+        trackingMode: 'weight_reps',
+        defaultWeight: 10,
+        defaultReps: 18,
+        roundDurationSeconds: 60,
+        restSeconds: 120,
+        intensity: 'conditioning',
+        rounds: [
+          { id: 'br-fri-10-1', roundNumber: 1, weight: 10, targetWeight: 10, reps: 18, targetReps: 18, durationSeconds: 60, restSeconds: 120, completed: false },
+        ],
+      },
+      {
+        id: 'bdrill-fri-13',
+        name: 'Flat Double Crunch',
+        category: 'conditioning',
+        mode: 'solo',
+        trackingMode: 'reps',
+        defaultReps: 18,
+        roundDurationSeconds: 60,
+        restSeconds: 60,
+        intensity: 'conditioning',
+        rounds: [{ id: 'br-fri-13-1', roundNumber: 1, reps: 18, targetReps: 18, durationSeconds: 60, restSeconds: 60, completed: false }],
+      },
+    ],
+  };
+
+  const speed = createSpeedBoxingWorkoutTemplate();
+  speed.drills[0].notes = 'Keep speed untouched';
+
+  const result = reconcileDefaultBoxingRoutineUpdate([existingDefault, speed], updatedTemplate);
+  assert.equal(result.changed, true);
+  assert.equal(result.workouts.length, 2);
+
+  const nextDefault = result.workouts[0];
+  assert.equal(nextDefault.drills.some((d) => d.id === 'bdrill-fri-12'), false);
+  assert.equal(nextDefault.drills.some((d) => d.id === 'bdrill-fri-13'), true);
+  assert.equal(nextDefault.drills[0].notes, 'Check wrist tape today');
+  assert.equal(nextDefault.drills[1].name, 'Russian Twists');
+  assert.equal(nextDefault.drills[1].defaultWeight, 15);
+  assert.equal(nextDefault.drills[1].rounds[0].weight, 15);
+  assert.equal(result.workouts[1].id, SPEED_BOXING_WORKOUT_ID);
+  assert.equal(result.workouts[1].drills[0].notes, 'Keep speed untouched');
+});
+

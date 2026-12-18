@@ -1,2385 +1,1092 @@
-import { MealSystem } from './types';
+import type { FoodItem, Meal, MealOption, MealSystem } from './types';
 
 /**
- * VISIBLE NUTRITION ROUTINES (Egyptian Household Fitness Plan)
+ * NUTRITION PLAN — OSAMA (Egyptian Household Food)
  *
- * ROUTINE 1: روتين التمرين النهاري
- * Subtitle: للتمرين من ٣:٠٠ إلى ٥:٠٠ مساءً
+ * Routines:
+ * 1. Daytime Training (`routine-day-training`) — daytime/early-evening workouts (10–12, 1–3, 3–5, 6–8 PM)
+ * 2. Night Training (`routine-night-training`) — evening/late workouts (6–8 PM, 10 PM–12 AM, 11 PM–1 AM)
+ * 3. Rest Day (`routine-rest-day`) — recovery & growth with carbs and protein preserved
  *
- * ROUTINE 2: روتين التمرين الليلي
- * Subtitle: للتمرين من ١٠:٠٠ مساءً إلى ١٢:٠٠ صباحًا
- *
- * Timing note for existing routine text only:
- * - For a 6:00 PM to 8:00 PM workout: pre-workout meal is at 4:00 PM and post-workout meal is at 8:15 PM.
- * - For a rare 1:00 PM to 3:00 PM workout: breakfast is at 09:00 AM, pre-workout meal is at 11:00 AM, family/post-workout meal is at 3:30 PM, and final meal is between 8:00 PM and 9:00 PM.
- *
- * Content rules:
- * - Use whole eggs only; never show egg whites by themselves.
- * - Do not recommend protein bars, supplements, fish, chicken thighs, or expensive restaurant meals.
- * - Use “ملعقة أكل عادية” for household portions of rice, macaroni, fries, béchamel, and lentils.
- * - Keep all current custom-meal/manual-entry functions unchanged for unexpected foods and meals outside the home.
+ * Notes & Safety Rules:
+ * - Target calories/macros are intentionally 0 (no enforced ceilings or weight-loss targets).
+ *   Previous unverified estimates (2,700 kcal training / 2,400 kcal rest / 120–130 g protein)
+ *   are not enforced; adjust portions to hunger and training needs.
+ * - Max 3 whole eggs per meal; milk ~250 ml; gebna areesh ~60 g; household portions.
+ * - Never measure fried potatoes with tablespoons (use fist-sized reference).
+ * - No chicken thighs, no protein bars, no compulsory supplements.
+ * - No extra rice automatically added to macarona bil bechamel; no extra bread added to a burger.
+ * - Nutrition day runs 5:00 AM – 4:59 AM (Africa/Cairo).
+ * - Nothing is marked consumed by default; select/edit options freely.
  */
+
+type FoodInput = Omit<FoodItem, 'id' | 'consumed'>;
+
+const f = (
+  id: string,
+  name: string,
+  portion: string,
+  calories: number,
+  protein: number,
+  carbs: number,
+  fats: number,
+  icon: NonNullable<FoodItem['icon']>
+): FoodItem => ({
+  id,
+  name,
+  portion,
+  calories,
+  protein,
+  carbs,
+  fats,
+  icon,
+  consumed: false,
+});
+
+const makeFoods = (prefix: string, items: FoodInput[]): FoodItem[] =>
+  items.map((item, idx) =>
+    f(`${prefix}-${idx + 1}`, item.name, item.portion, item.calories, item.protein, item.carbs, item.fats, item.icon || 'bowl')
+  );
+
+const makeOption = (
+  id: string,
+  title: string,
+  items: FoodInput[],
+  isCustom?: boolean
+): MealOption => ({
+  id,
+  title,
+  foods: makeFoods(id, items),
+  ...(isCustom ? { isCustom: true } : {}),
+});
+
+const makeMeal = (params: {
+  id: string;
+  name: string;
+  scheduledTime: string;
+  order: number;
+  notes: string;
+  options: MealOption[];
+}): Meal => {
+  const firstOpt = params.options[0];
+  return {
+    id: params.id,
+    name: params.name,
+    scheduledTime: params.scheduledTime,
+    order: params.order,
+    notes: params.notes,
+    selectedOptionId: firstOpt?.id,
+    consumed: false,
+    foods: firstOpt ? firstOpt.foods.map((item) => ({ ...item, consumed: false })) : [],
+    options: params.options,
+  };
+};
+
+// Shared household food building blocks (realistic Egyptian household estimates)
+const EGGS_2: FoodInput = {
+  name: 'Whole scrambled eggs',
+  portion: '2 whole eggs',
+  calories: 145,
+  protein: 12,
+  carbs: 1,
+  fats: 10,
+  icon: 'egg',
+};
+
+const COOKING_FAT_NORMAL: FoodInput = {
+  name: 'Butter, samna, or cooking oil',
+  portion: 'Normal cooking amount',
+  calories: 45,
+  protein: 0,
+  carbs: 0,
+  fats: 5,
+  icon: 'bowl',
+};
+
+const BALADI_1: FoodInput = {
+  name: 'Baladi bread',
+  portion: '1 baladi loaf',
+  calories: 250,
+  protein: 8,
+  carbs: 50,
+  fats: 2,
+  icon: 'bread',
+};
+
+const BALADI_HALF_TO_ONE: FoodInput = {
+  name: 'Baladi bread',
+  portion: '1/2 to 1 baladi loaf',
+  calories: 190,
+  protein: 6,
+  carbs: 38,
+  fats: 1,
+  icon: 'bread',
+};
+
+const BALADI_HALF: FoodInput = {
+  name: 'Baladi bread',
+  portion: '1/2 baladi loaf',
+  calories: 125,
+  protein: 4,
+  carbs: 25,
+  fats: 1,
+  icon: 'bread',
+};
+
+const FUL_BOWL: FoodInput = {
+  name: 'Ful medames',
+  portion: '1 usual household bowl',
+  calories: 220,
+  protein: 13,
+  carbs: 35,
+  fats: 3,
+  icon: 'bowl',
+};
+
+const OIL_OR_TAHINI: FoodInput = {
+  name: 'Oil or tahini (if normally added)',
+  portion: 'Usual drizzle (optional)',
+  calories: 50,
+  protein: 1,
+  carbs: 1,
+  fats: 5,
+  icon: 'bowl',
+};
+
+const GEBNA_AREESH_60: FoodInput = {
+  name: 'Gebna areesh',
+  portion: '~60 g serving',
+  calories: 65,
+  protein: 10,
+  carbs: 2,
+  fats: 1,
+  icon: 'bowl',
+};
+
+const MILK_250: FoodInput = {
+  name: 'Milk',
+  portion: '~250 ml glass',
+  calories: 150,
+  protein: 8,
+  carbs: 12,
+  fats: 8,
+  icon: 'shake',
+};
+
+const BOILED_POTATOES_2: FoodInput = {
+  name: 'Boiled potatoes',
+  portion: '2 medium boiled potatoes',
+  calories: 240,
+  protein: 5,
+  carbs: 54,
+  fats: 0,
+  icon: 'salad',
+};
+
+const TOMATO_CUCUMBER: FoodInput = {
+  name: 'Tomato or cucumber (if available)',
+  portion: 'Side serving (optional)',
+  calories: 25,
+  protein: 1,
+  carbs: 5,
+  fats: 0,
+  icon: 'salad',
+};
+
+const AVAILABLE_VEG: FoodInput = {
+  name: 'Available vegetables (cucumber, tomato, molokheya, fasolia)',
+  portion: 'Household side serving',
+  calories: 45,
+  protein: 2,
+  carbs: 8,
+  fats: 0,
+  icon: 'salad',
+};
+
+const RICE_VERMICELLI_6: FoodInput = {
+  name: 'Rice with vermicelli',
+  portion: '~6 standard tbsp (start; more if hungry)',
+  calories: 230,
+  protein: 5,
+  carbs: 45,
+  fats: 3,
+  icon: 'bowl',
+};
+
+const MACARONI_6: FoodInput = {
+  name: 'Plain cooked macaroni',
+  portion: '~6 standard tbsp (start)',
+  calories: 220,
+  protein: 7,
+  carbs: 43,
+  fats: 2,
+  icon: 'bowl',
+};
+
+const BAKERY_CHEESE_SANDWICH: FoodInput = {
+  name: 'Small bakery cheese sandwich',
+  portion: '1 small sandwich',
+  calories: 290,
+  protein: 9,
+  carbs: 42,
+  fats: 9,
+  icon: 'bread',
+};
+
+const SEASONAL_FRUIT: FoodInput = {
+  name: 'Seasonal fruit (mango, orange, or dates)',
+  portion: '1 serving (if available)',
+  calories: 110,
+  protein: 1,
+  carbs: 27,
+  fats: 0,
+  icon: 'fruit',
+};
+
+const CUSTOM_PLACEHOLDER_ITEM: FoodInput = {
+  name: 'Custom food (edit portion & description)',
+  portion: 'Actual household amount eaten',
+  calories: 0,
+  protein: 0,
+  carbs: 0,
+  fats: 0,
+  icon: 'bowl',
+};
+
+// Shared Family Lunch Options (A–I) — reused with unique IDs per routine
+function buildFamilyLunchOptions(prefix: string): MealOption[] {
+  return [
+    makeOption(`${prefix}-a`, 'Option A — Chicken Breast & Rice', [
+      {
+        name: 'Chicken breast',
+        portion: '1 usual breast portion (no thighs)',
+        calories: 230,
+        protein: 43,
+        carbs: 0,
+        fats: 5,
+        icon: 'chicken',
+      },
+      RICE_VERMICELLI_6,
+      AVAILABLE_VEG,
+    ]),
+    makeOption(`${prefix}-b`, 'Option B — Meat & Rice', [
+      {
+        name: 'Household beef / meat',
+        portion: '2 medium pieces (or 3 smaller)',
+        calories: 290,
+        protein: 36,
+        carbs: 0,
+        fats: 15,
+        icon: 'meat',
+      },
+      RICE_VERMICELLI_6,
+      AVAILABLE_VEG,
+    ]),
+    makeOption(`${prefix}-c`, 'Option C — Kofta Meal', [
+      {
+        name: 'Kofta',
+        portion: '~4 small pieces (depending on size)',
+        calories: 310,
+        protein: 28,
+        carbs: 4,
+        fats: 20,
+        icon: 'meat',
+      },
+      {
+        name: 'Rice, macaroni, or baladi bread',
+        portion: '~6 tbsp rice/macaroni or 1 loaf',
+        calories: 235,
+        protein: 6,
+        carbs: 46,
+        fats: 3,
+        icon: 'bowl',
+      },
+      AVAILABLE_VEG,
+    ]),
+    makeOption(`${prefix}-d`, 'Option D — Fish Meal', [
+      {
+        name: 'Fish',
+        portion: '1 usual household portion',
+        calories: 220,
+        protein: 34,
+        carbs: 0,
+        fats: 9,
+        icon: 'fish',
+      },
+      {
+        name: 'Rice or baladi bread',
+        portion: '~6 tbsp rice or 1 loaf',
+        calories: 235,
+        protein: 6,
+        carbs: 46,
+        fats: 3,
+        icon: 'bowl',
+      },
+      AVAILABLE_VEG,
+    ]),
+    makeOption(`${prefix}-e`, 'Option E — Macarona Bil Bechamel', [
+      {
+        name: 'Macarona bil bechamel (includes meat inside)',
+        portion: '1 usual serving (no extra rice)',
+        calories: 460,
+        protein: 20,
+        carbs: 48,
+        fats: 20,
+        icon: 'bowl',
+      },
+      AVAILABLE_VEG,
+    ]),
+    makeOption(`${prefix}-f`, 'Option F — Burger or Sandwich', [
+      {
+        name: 'Burger or sandwich (bread counted in meal)',
+        portion: '1 usual burger/sandwich (no extra bread)',
+        calories: 430,
+        protein: 24,
+        carbs: 38,
+        fats: 20,
+        icon: 'meat',
+      },
+      {
+        name: 'Extra available food (optional for hunger)',
+        portion: 'Only if still hungry',
+        calories: 0,
+        protein: 0,
+        carbs: 0,
+        fats: 0,
+        icon: 'salad',
+      },
+    ]),
+    makeOption(`${prefix}-g`, 'Option G — Fried Potatoes Meal', [
+      {
+        name: 'Fried potatoes',
+        portion: 'Fist-sized portion (starting reference)',
+        calories: 280,
+        protein: 3,
+        carbs: 36,
+        fats: 14,
+        icon: 'salad',
+      },
+      {
+        name: 'Available chicken, meat, eggs, or family protein',
+        portion: 'Usual served portion',
+        calories: 220,
+        protein: 26,
+        carbs: 1,
+        fats: 12,
+        icon: 'chicken',
+      },
+      AVAILABLE_VEG,
+    ]),
+    makeOption(`${prefix}-h`, 'Option H — Lentils', [
+      {
+        name: 'Cooked lentils',
+        portion: '1 usual household serving',
+        calories: 230,
+        protein: 15,
+        carbs: 38,
+        fats: 2,
+        icon: 'bowl',
+      },
+      {
+        name: 'Rice or baladi bread',
+        portion: '~6 tbsp rice or 1/2–1 loaf',
+        calories: 220,
+        protein: 6,
+        carbs: 44,
+        fats: 2,
+        icon: 'bread',
+      },
+      AVAILABLE_VEG,
+    ]),
+    makeOption(
+      `${prefix}-i`,
+      'Option I — Custom Family Lunch',
+      [
+        {
+          name: 'Custom family lunch (actual cooked meal)',
+          portion: 'Pieces, household spoons, or plate description',
+          calories: 0,
+          protein: 0,
+          carbs: 0,
+          fats: 0,
+          icon: 'bowl',
+        },
+      ],
+      true
+    ),
+  ];
+}
 
 export const DEFAULT_MEAL_SYSTEMS: MealSystem[] = [
   // =========================================================================
-  // VISIBLE ROUTINE 1: روتين التمرين النهاري
-  // Subtitle: للتمرين من ٣:٠٠ إلى ٥:٠٠ مساءً
+  // ROUTINE 1 — DAYTIME TRAINING
   // =========================================================================
   {
-  "id": "routine-day-training",
-  "name": "Day Training Routine",
-  "description": "For training from 3:00 PM to 5:00 PM",
-  "isCurrent": true,
-  "targetCalories": 0,
-  "targetProtein": 0,
-  "targetCarbs": 0,
-  "targetFats": 0,
-  "waterCount": 8,
-  "waterTarget": 12,
-  "supplements": [],
-  "meals": [
-    {
-      "id": "m-day-1",
-      "name": "Breakfast",
-      "scheduledTime": "9:30 AM",
-      "order": 1,
-      "selectedOptionId": "opt-d1-1",
-      "consumed": false,
-      "notes": "Protein + carbohydrates",
-      "foods": [
-        {
-          "id": "f-d1-1-1",
-          "name": "3 scrambled whole eggs",
-          "portion": "3 whole eggs",
-          "icon": "egg",
-          "protein": 18,
-          "carbs": 1,
-          "fats": 15,
-          "calories": 215,
-          "consumed": false
-        },
-        {
-          "id": "f-d1-1-2",
-          "name": "1 medium baladi bread loaf",
-          "portion": "1 loaf",
-          "icon": "bread",
-          "protein": 8,
-          "carbs": 52,
-          "fats": 2,
-          "calories": 260,
-          "consumed": false
-        },
-        {
-          "id": "f-d1-1-3",
-          "name": "1 teaspoon butter or samna",
-          "portion": "1 tsp",
-          "icon": "bowl",
-          "protein": 0,
-          "carbs": 0,
-          "fats": 5,
-          "calories": 45,
-          "consumed": false
-        }
-      ],
-      "options": [
-        {
-          "id": "opt-d1-1",
-          "title": "3 scrambled whole eggs + 1 medium baladi bread loaf + 1 teaspoon butter or samna",
-          "foods": [
+    id: 'routine-day-training',
+    name: 'Daytime Training',
+    description:
+      'For daytime or early evening workouts (10 AM–12 PM, 1–3 PM, 3–5 PM, or 6–8 PM). 4 meals + optional 5th snack. Flexible timing relative to waking & training.',
+    isCurrent: true,
+    targetCalories: 0,
+    targetProtein: 0,
+    targetCarbs: 0,
+    targetFats: 0,
+    waterCount: 0,
+    waterTarget: 12,
+    supplements: [],
+    meals: [
+      makeMeal({
+        id: 'm-day-1',
+        name: 'Meal 1 — Breakfast',
+        scheduledTime: 'After waking',
+        order: 1,
+        notes:
+          'Eat after waking when practical. Max 3 whole eggs/meal. Alternatives only — pick one option. If training starts shortly after waking, this can also serve as pre-workout.',
+        options: [
+          makeOption('opt-d1-a', 'Option A — Scrambled Eggs', [
+            EGGS_2,
+            COOKING_FAT_NORMAL,
+            BALADI_1,
+            TOMATO_CUCUMBER,
+          ]),
+          makeOption('opt-d1-b', 'Option B — Ful Breakfast', [
+            FUL_BOWL,
+            BALADI_1,
+            OIL_OR_TAHINI,
+            TOMATO_CUCUMBER,
+          ]),
+          makeOption('opt-d1-c', 'Option C — Gebna Areesh Breakfast', [
+            GEBNA_AREESH_60,
+            BALADI_1,
+            { ...MILK_250, portion: '~250 ml milk (optional)' },
+            TOMATO_CUCUMBER,
+          ]),
+          makeOption('opt-d1-d', 'Option D — Boiled Potatoes', [
+            BOILED_POTATOES_2,
             {
-              "id": "f-d1-1-1",
-              "name": "3 scrambled whole eggs",
-              "portion": "3 whole eggs",
-              "icon": "egg",
-              "protein": 18,
-              "carbs": 1,
-              "fats": 15,
-              "calories": 215,
-              "consumed": false
+              name: 'Eggs (2 whole), ful bowl, or gebna areesh (~60 g)',
+              portion: 'Pick 1 protein serving',
+              calories: 145,
+              protein: 12,
+              carbs: 1,
+              fats: 10,
+              icon: 'egg',
+            },
+            { ...MILK_250, portion: '~250 ml milk (optional)' },
+          ]),
+          makeOption('opt-d1-e', 'Option E — Quick Breakfast', [
+            {
+              name: 'Baladi bread with gebna areesh (or bakery cheese sandwich)',
+              portion: '1/2 to 1 loaf (~60 g gebna)',
+              calories: 255,
+              protein: 16,
+              carbs: 39,
+              fats: 3,
+              icon: 'bread',
+            },
+            { ...MILK_250, portion: '~250 ml milk (if available)' },
+          ]),
+          makeOption('opt-d1-f', 'Option F — Custom', [CUSTOM_PLACEHOLDER_ITEM], true),
+        ],
+      }),
+      makeMeal({
+        id: 'm-day-2',
+        name: 'Meal 2 — Midday / Pre-Workout',
+        scheduledTime: '~3–4h after breakfast',
+        order: 2,
+        notes:
+          'Allow ~1.5–3 hours before training when practical. If training begins shortly after waking, breakfast counts as pre-workout — skip forcing an extra meal.',
+        options: [
+          makeOption('opt-d2-a', 'Option A — Rice and Protein', [
+            RICE_VERMICELLI_6,
+            {
+              name: 'Available chicken breast, meat, fish, or lentils',
+              portion: 'Usual household serving',
+              calories: 225,
+              protein: 30,
+              carbs: 2,
+              fats: 10,
+              icon: 'chicken',
+            },
+            AVAILABLE_VEG,
+          ]),
+          makeOption('opt-d2-b', 'Option B — Macaroni and Protein', [
+            MACARONI_6,
+            {
+              name: 'Available meat, chicken breast, or household protein',
+              portion: 'Usual household serving',
+              calories: 225,
+              protein: 30,
+              carbs: 2,
+              fats: 10,
+              icon: 'meat',
             },
             {
-              "id": "f-d1-1-2",
-              "name": "1 medium baladi bread loaf",
-              "portion": "1 loaf",
-              "icon": "bread",
-              "protein": 8,
-              "carbs": 52,
-              "fats": 2,
-              "calories": 260,
-              "consumed": false
+              name: 'Tomato sauce (if served)',
+              portion: 'Light household spoonful',
+              calories: 35,
+              protein: 1,
+              carbs: 6,
+              fats: 1,
+              icon: 'bowl',
+            },
+          ]),
+          makeOption('opt-d2-c', 'Option C — Sandwich', [
+            BALADI_1,
+            {
+              name: 'Ful or gebna areesh filling',
+              portion: '1 usual filling (~60 g gebna or ful)',
+              calories: 145,
+              protein: 11,
+              carbs: 18,
+              fats: 3,
+              icon: 'bowl',
+            },
+            TOMATO_CUCUMBER,
+          ]),
+          makeOption('opt-d2-d', 'Option D — Potatoes', [
+            BOILED_POTATOES_2,
+            {
+              name: 'Ful, eggs (2 whole), or gebna areesh',
+              portion: 'Pick 1 protein serving',
+              calories: 145,
+              protein: 12,
+              carbs: 1,
+              fats: 10,
+              icon: 'egg',
+            },
+            { ...MILK_250, portion: '~250 ml milk (optional)' },
+          ]),
+          makeOption('opt-d2-e', 'Option E — Quick Meal', [
+            BAKERY_CHEESE_SANDWICH,
+            { ...MILK_250, portion: '~250 ml milk (if wanted)' },
+            SEASONAL_FRUIT,
+          ]),
+          makeOption('opt-d2-f', 'Option F — Custom', [CUSTOM_PLACEHOLDER_ITEM], true),
+        ],
+      }),
+      makeMeal({
+        id: 'm-day-3',
+        name: 'Meal 3 — Family Lunch / Post-Workout',
+        scheduledTime: 'Post-workout / Family time',
+        order: 3,
+        notes:
+          'Eat available family food. Rice starts ~6 standard tbsp (1 large serving spoon ≈ 2–3 std tbsp). No chicken thighs. Never measure fried potatoes in tbsp (use fist-sized reference). Do not add extra rice to macarona bil bechamel or bread to a burger.',
+        options: buildFamilyLunchOptions('opt-d3'),
+      }),
+      makeMeal({
+        id: 'm-day-4',
+        name: 'Meal 4 — Evening Meal',
+        scheduledTime: '~3–4h after lunch',
+        order: 4,
+        notes: 'Adjust portion based on hunger and the rest of the day.',
+        options: [
+          makeOption('opt-d4-a', 'Option A — Eggs & Bread', [
+            EGGS_2,
+            COOKING_FAT_NORMAL,
+            BALADI_HALF_TO_ONE,
+          ]),
+          makeOption('opt-d4-b', 'Option B — Ful & Bread', [
+            FUL_BOWL,
+            BALADI_HALF_TO_ONE,
+            OIL_OR_TAHINI,
+          ]),
+          makeOption('opt-d4-c', 'Option C — Gebna Areesh & Bread', [
+            GEBNA_AREESH_60,
+            BALADI_HALF_TO_ONE,
+            { ...MILK_250, portion: '~250 ml milk (optional)' },
+          ]),
+          makeOption('opt-d4-d', 'Option D — Boiled Potatoes & Milk', [
+            BOILED_POTATOES_2,
+            { ...MILK_250, portion: '~250 ml milk (if wanted)' },
+            {
+              name: 'Bread or available food (if still hungry)',
+              portion: 'Optional extra',
+              calories: 0,
+              protein: 0,
+              carbs: 0,
+              fats: 0,
+              icon: 'bread',
+            },
+          ]),
+          makeOption('opt-d4-e', 'Option E — Leftover Family Lunch', [
+            {
+              name: 'Leftover family lunch',
+              portion: 'Log actual food and household amount',
+              calories: 400,
+              protein: 28,
+              carbs: 40,
+              fats: 14,
+              icon: 'bowl',
+            },
+          ]),
+          makeOption('opt-d4-f', 'Option F — Quick Sandwich', [
+            BAKERY_CHEESE_SANDWICH,
+            {
+              name: 'Milk or seasonal fruit (if available)',
+              portion: 'Optional side',
+              calories: 130,
+              protein: 4,
+              carbs: 19,
+              fats: 4,
+              icon: 'fruit',
+            },
+          ]),
+          makeOption('opt-d4-g', 'Option G — Custom Meal', [CUSTOM_PLACEHOLDER_ITEM], true),
+        ],
+      }),
+      makeMeal({
+        id: 'm-day-5',
+        name: 'Meal 5 — Optional Snack',
+        scheduledTime: 'Optional when hungry',
+        order: 5,
+        notes:
+          'Use when hungry, on long days, or before a long gap. Tea/sugar: specify actual spoon size or description. Homemade juice: include added sugar if reported.',
+        options: [
+          makeOption('opt-d5-a', 'Option A — Milk & Fruit', [MILK_250, SEASONAL_FRUIT]),
+          makeOption('opt-d5-b', 'Option B — Half Baladi Loaf & Gebna Areesh', [
+            BALADI_HALF,
+            GEBNA_AREESH_60,
+          ]),
+          makeOption('opt-d5-c', 'Option C — Boiled Potatoes', [
+            {
+              name: 'Boiled potatoes',
+              portion: '1–2 medium boiled potatoes',
+              calories: 180,
+              protein: 4,
+              carbs: 40,
+              fats: 0,
+              icon: 'salad',
             },
             {
-              "id": "f-d1-1-3",
-              "name": "1 teaspoon butter or samna",
-              "portion": "1 tsp",
-              "icon": "bowl",
-              "protein": 0,
-              "carbs": 0,
-              "fats": 5,
-              "calories": 45,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d1-2",
-          "title": "3 scrambled whole eggs + 2 medium boiled potatoes + 1 teaspoon butter or samna",
-          "foods": [
-            {
-              "id": "f-d1-2-1",
-              "name": "3 scrambled whole eggs",
-              "portion": "3 whole eggs",
-              "icon": "egg",
-              "protein": 18,
-              "carbs": 1,
-              "fats": 15,
-              "calories": 215,
-              "consumed": false
+              name: 'Available protein/side food',
+              portion: 'Optional household side',
+              calories: 90,
+              protein: 8,
+              carbs: 2,
+              fats: 5,
+              icon: 'bowl',
             },
+          ]),
+          makeOption('opt-d5-d', 'Option D — Small Bakery Cheese Sandwich', [
+            BAKERY_CHEESE_SANDWICH,
+          ]),
+          makeOption('opt-d5-e', 'Option E — Seasonal Fruit & Milk', [
+            SEASONAL_FRUIT,
+            { ...MILK_250, portion: '~250 ml milk or available food' },
+          ]),
+          makeOption('opt-d5-f', 'Option F — Tea with Milk & Sugar', [
             {
-              "id": "f-d1-2-2",
-              "name": "2 medium boiled potatoes",
-              "portion": "2 potatoes",
-              "icon": "salad",
-              "protein": 5,
-              "carbs": 56,
-              "fats": 0,
-              "calories": 250,
-              "consumed": false
+              name: 'Tea with milk & sugar (note actual spoon size)',
+              portion: '1 cup + food alongside if needed',
+              calories: 90,
+              protein: 3,
+              carbs: 14,
+              fats: 3,
+              icon: 'shake',
             },
-            {
-              "id": "f-d1-2-3",
-              "name": "1 teaspoon butter or samna",
-              "portion": "1 tsp",
-              "icon": "bowl",
-              "protein": 0,
-              "carbs": 0,
-              "fats": 5,
-              "calories": 45,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d1-3",
-          "title": "1 medium bowl ful medames + 1 medium baladi bread loaf + 1 teaspoon oil",
-          "foods": [
-            {
-              "id": "f-d1-3-1",
-              "name": "1 medium bowl ful medames",
-              "portion": "1 bowl",
-              "icon": "bowl",
-              "protein": 14,
-              "carbs": 38,
-              "fats": 3,
-              "calories": 240,
-              "consumed": false
-            },
-            {
-              "id": "f-d1-3-2",
-              "name": "1 medium baladi bread loaf",
-              "portion": "1 loaf",
-              "icon": "bread",
-              "protein": 8,
-              "carbs": 52,
-              "fats": 2,
-              "calories": 260,
-              "consumed": false
-            },
-            {
-              "id": "f-d1-3-3",
-              "name": "1 teaspoon oil",
-              "portion": "1 tsp",
-              "icon": "bowl",
-              "protein": 0,
-              "carbs": 0,
-              "fats": 5,
-              "calories": 45,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d1-4",
-          "title": "1 medium bowl ful medames + 1 medium boiled potato + 1 teaspoon oil",
-          "foods": [
-            {
-              "id": "f-d1-4-1",
-              "name": "1 medium bowl ful medames",
-              "portion": "1 bowl",
-              "icon": "bowl",
-              "protein": 14,
-              "carbs": 38,
-              "fats": 3,
-              "calories": 240,
-              "consumed": false
-            },
-            {
-              "id": "f-d1-4-2",
-              "name": "1 medium boiled potato",
-              "portion": "1 potato",
-              "icon": "salad",
-              "protein": 3,
-              "carbs": 28,
-              "fats": 0,
-              "calories": 125,
-              "consumed": false
-            },
-            {
-              "id": "f-d1-4-3",
-              "name": "1 teaspoon oil",
-              "portion": "1 tsp",
-              "icon": "bowl",
-              "protein": 0,
-              "carbs": 0,
-              "fats": 5,
-              "calories": 45,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d1-5",
-          "title": "150 g gebna areesh + 1 medium baladi bread loaf",
-          "foods": [
-            {
-              "id": "f-d1-5-1",
-              "name": "150 g gebna areesh",
-              "portion": "150 g",
-              "icon": "bowl",
-              "protein": 26,
-              "carbs": 4,
-              "fats": 2,
-              "calories": 140,
-              "consumed": false
-            },
-            {
-              "id": "f-d1-5-2",
-              "name": "1 medium baladi bread loaf",
-              "portion": "1 loaf",
-              "icon": "bread",
-              "protein": 8,
-              "carbs": 52,
-              "fats": 2,
-              "calories": 260,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d1-6",
-          "title": "150 g gebna areesh + 2 medium boiled potatoes",
-          "foods": [
-            {
-              "id": "f-d1-6-1",
-              "name": "150 g gebna areesh",
-              "portion": "150 g",
-              "icon": "bowl",
-              "protein": 26,
-              "carbs": 4,
-              "fats": 2,
-              "calories": 140,
-              "consumed": false
-            },
-            {
-              "id": "f-d1-6-2",
-              "name": "2 medium boiled potatoes",
-              "portion": "2 potatoes",
-              "icon": "salad",
-              "protein": 5,
-              "carbs": 56,
-              "fats": 0,
-              "calories": 250,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d1-7",
-          "title": "Quick option: gebna areesh sandwich in baladi bread + 250 ml milk",
-          "foods": [
-            {
-              "id": "f-d1-7-1",
-              "name": "Gebna areesh sandwich in baladi bread",
-              "portion": "1 sandwich",
-              "icon": "bread",
-              "protein": 22,
-              "carbs": 52,
-              "fats": 3,
-              "calories": 320,
-              "consumed": false
-            },
-            {
-              "id": "f-d1-7-2",
-              "name": "250 ml milk",
-              "portion": "250 ml",
-              "icon": "shake",
-              "protein": 8,
-              "carbs": 12,
-              "fats": 8,
-              "calories": 150,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d1-8",
-          "title": "Outside emergency: ful sandwich",
-          "foods": [
-            {
-              "id": "f-d1-8-1",
-              "name": "Ful sandwich",
-              "portion": "1 sandwich",
-              "icon": "bread",
-              "protein": 10,
-              "carbs": 45,
-              "fats": 5,
-              "calories": 260,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d1-9",
-          "title": "Outside backup: white-cheese sandwich",
-          "foods": [
-            {
-              "id": "f-d1-9-1",
-              "name": "White-cheese sandwich",
-              "portion": "1 sandwich",
-              "icon": "bread",
-              "protein": 9,
-              "carbs": 45,
-              "fats": 10,
-              "calories": 300,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d1-10",
-          "title": "No-protein emergency: 1 medium boiled potato + half a medium baladi bread loaf + 250 ml milk",
-          "foods": [
-            {
-              "id": "f-d1-10-1",
-              "name": "1 medium boiled potato",
-              "portion": "1 potato",
-              "icon": "salad",
-              "protein": 3,
-              "carbs": 28,
-              "fats": 0,
-              "calories": 125,
-              "consumed": false
-            },
-            {
-              "id": "f-d1-10-2",
-              "name": "Half a medium baladi bread loaf",
-              "portion": "1/2 loaf",
-              "icon": "bread",
-              "protein": 4,
-              "carbs": 26,
-              "fats": 1,
-              "calories": 130,
-              "consumed": false
-            },
-            {
-              "id": "f-d1-10-3",
-              "name": "250 ml milk",
-              "portion": "250 ml",
-              "icon": "shake",
-              "protein": 8,
-              "carbs": 12,
-              "fats": 8,
-              "calories": 150,
-              "consumed": false
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "m-day-2",
-      "name": "Pre-Workout Meal",
-      "scheduledTime": "12:30 PM",
-      "order": 2,
-      "selectedOptionId": "opt-d2-1",
-      "consumed": false,
-      "notes": "Protein + carbohydrates; simple meal before training",
-      "foods": [
-        {
-          "id": "f-d2-1-1",
-          "name": "2 whole eggs",
-          "portion": "2 eggs",
-          "icon": "egg",
-          "protein": 12,
-          "carbs": 1,
-          "fats": 10,
-          "calories": 140,
-          "consumed": false
-        },
-        {
-          "id": "f-d2-1-2",
-          "name": "1 medium baladi bread loaf",
-          "portion": "1 loaf",
-          "icon": "bread",
-          "protein": 8,
-          "carbs": 52,
-          "fats": 2,
-          "calories": 260,
-          "consumed": false
-        }
-      ],
-      "options": [
-        {
-          "id": "opt-d2-1",
-          "title": "2 whole eggs + 1 medium baladi bread loaf",
-          "foods": [
-            {
-              "id": "f-d2-1-1",
-              "name": "2 whole eggs",
-              "portion": "2 eggs",
-              "icon": "egg",
-              "protein": 12,
-              "carbs": 1,
-              "fats": 10,
-              "calories": 140,
-              "consumed": false
-            },
-            {
-              "id": "f-d2-1-2",
-              "name": "1 medium baladi bread loaf",
-              "portion": "1 loaf",
-              "icon": "bread",
-              "protein": 8,
-              "carbs": 52,
-              "fats": 2,
-              "calories": 260,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d2-2",
-          "title": "2 whole eggs + 1 medium boiled potato",
-          "foods": [
-            {
-              "id": "f-d2-2-1",
-              "name": "2 whole eggs",
-              "portion": "2 eggs",
-              "icon": "egg",
-              "protein": 12,
-              "carbs": 1,
-              "fats": 10,
-              "calories": 140,
-              "consumed": false
-            },
-            {
-              "id": "f-d2-2-2",
-              "name": "1 medium boiled potato",
-              "portion": "1 potato",
-              "icon": "salad",
-              "protein": 3,
-              "carbs": 28,
-              "fats": 0,
-              "calories": 125,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d2-3",
-          "title": "Three-quarters of a bowl of ful medames + half a medium baladi bread loaf",
-          "foods": [
-            {
-              "id": "f-d2-3-1",
-              "name": "Three-quarters of a bowl of ful medames",
-              "portion": "3/4 bowl",
-              "icon": "bowl",
-              "protein": 11,
-              "carbs": 29,
-              "fats": 2,
-              "calories": 180,
-              "consumed": false
-            },
-            {
-              "id": "f-d2-3-2",
-              "name": "Half a medium baladi bread loaf",
-              "portion": "1/2 loaf",
-              "icon": "bread",
-              "protein": 4,
-              "carbs": 26,
-              "fats": 1,
-              "calories": 130,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d2-4",
-          "title": "Three-quarters of a bowl of ful medames + 1 medium boiled potato",
-          "foods": [
-            {
-              "id": "f-d2-4-1",
-              "name": "Three-quarters of a bowl of ful medames",
-              "portion": "3/4 bowl",
-              "icon": "bowl",
-              "protein": 11,
-              "carbs": 29,
-              "fats": 2,
-              "calories": 180,
-              "consumed": false
-            },
-            {
-              "id": "f-d2-4-2",
-              "name": "1 medium boiled potato",
-              "portion": "1 potato",
-              "icon": "salad",
-              "protein": 3,
-              "carbs": 28,
-              "fats": 0,
-              "calories": 125,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d2-5",
-          "title": "100 g gebna areesh + half a medium baladi bread loaf",
-          "foods": [
-            {
-              "id": "f-d2-5-1",
-              "name": "100 g gebna areesh",
-              "portion": "100 g",
-              "icon": "bowl",
-              "protein": 18,
-              "carbs": 3,
-              "fats": 1,
-              "calories": 95,
-              "consumed": false
-            },
-            {
-              "id": "f-d2-5-2",
-              "name": "Half a medium baladi bread loaf",
-              "portion": "1/2 loaf",
-              "icon": "bread",
-              "protein": 4,
-              "carbs": 26,
-              "fats": 1,
-              "calories": 130,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d2-6",
-          "title": "100 g gebna areesh + 1 medium boiled potato",
-          "foods": [
-            {
-              "id": "f-d2-6-1",
-              "name": "100 g gebna areesh",
-              "portion": "100 g",
-              "icon": "bowl",
-              "protein": 18,
-              "carbs": 3,
-              "fats": 1,
-              "calories": 95,
-              "consumed": false
-            },
-            {
-              "id": "f-d2-6-2",
-              "name": "1 medium boiled potato",
-              "portion": "1 potato",
-              "icon": "salad",
-              "protein": 3,
-              "carbs": 28,
-              "fats": 0,
-              "calories": 125,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d2-7",
-          "title": "Outside emergency: ful sandwich",
-          "foods": [
-            {
-              "id": "f-d2-7-1",
-              "name": "Ful sandwich",
-              "portion": "1 sandwich",
-              "icon": "bread",
-              "protein": 10,
-              "carbs": 45,
-              "fats": 5,
-              "calories": 260,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d2-8",
-          "title": "Quick option: 250 ml milk + mango",
-          "foods": [
-            {
-              "id": "f-d2-8-1",
-              "name": "250 ml milk",
-              "portion": "250 ml",
-              "icon": "shake",
-              "protein": 8,
-              "carbs": 12,
-              "fats": 8,
-              "calories": 150,
-              "consumed": false
-            },
-            {
-              "id": "f-d2-8-2",
-              "name": "Mango",
-              "portion": "1 fruit",
-              "icon": "fruit",
-              "protein": 1,
-              "carbs": 35,
-              "fats": 1,
-              "calories": 150,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d2-9",
-          "title": "Quick option: 250 ml milk + 4 Sokary dates",
-          "foods": [
-            {
-              "id": "f-d2-9-1",
-              "name": "250 ml milk",
-              "portion": "250 ml",
-              "icon": "shake",
-              "protein": 8,
-              "carbs": 12,
-              "fats": 8,
-              "calories": 150,
-              "consumed": false
-            },
-            {
-              "id": "f-d2-9-2",
-              "name": "4 Sokary dates",
-              "portion": "4 dates",
-              "icon": "fruit",
-              "protein": 2,
-              "carbs": 48,
-              "fats": 0,
-              "calories": 200,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d2-10",
-          "title": "Quick option: tea with 1 small teaspoon sugar",
-          "foods": [
-            {
-              "id": "f-d2-10-1",
-              "name": "Tea with 1 small teaspoon sugar",
-              "portion": "1 cup",
-              "icon": "shake",
-              "protein": 0,
-              "carbs": 4,
-              "fats": 0,
-              "calories": 16,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d2-11",
-          "title": "Quick option: 1 tablespoon honey with milk or tea",
-          "foods": [
-            {
-              "id": "f-d2-11-1",
-              "name": "1 tablespoon honey with milk or tea",
-              "portion": "1 tbsp",
-              "icon": "shake",
-              "protein": 0,
-              "carbs": 17,
-              "fats": 0,
-              "calories": 64,
-              "consumed": false
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "m-day-3",
-      "name": "Family Lunch / Post-Workout Meal",
-      "scheduledTime": "5:30 PM",
-      "order": 3,
-      "selectedOptionId": "opt-d3-1",
-      "consumed": false,
-      "notes": "Main protein + carbohydrates + available vegetables",
-      "foods": [
-        {
-          "id": "f-d3-1-1",
-          "name": "1 full chicken breast",
-          "portion": "1 full breast",
-          "icon": "chicken",
-          "protein": 45,
-          "carbs": 0,
-          "fats": 5,
-          "calories": 230,
-          "consumed": false
-        },
-        {
-          "id": "f-d3-1-2",
-          "name": "Cooked rice or macaroni (6 normal tablespoons)",
-          "portion": "6 tablespoons",
-          "icon": "bowl",
-          "protein": 5,
-          "carbs": 45,
-          "fats": 3,
-          "calories": 230,
-          "consumed": false
-        },
-        {
-          "id": "f-d3-1-3",
-          "name": "Available vegetables or salad",
-          "portion": "1 bowl",
-          "icon": "salad",
-          "protein": 2,
-          "carbs": 8,
-          "fats": 0,
-          "calories": 40,
-          "consumed": false
-        }
-      ],
-      "options": [
-        {
-          "id": "opt-d3-1",
-          "title": "1 full chicken breast + 6 normal tablespoons cooked rice or macaroni + available vegetables or salad",
-          "foods": [
-            {
-              "id": "f-d3-1-1",
-              "name": "1 full chicken breast",
-              "portion": "1 full breast",
-              "icon": "chicken",
-              "protein": 45,
-              "carbs": 0,
-              "fats": 5,
-              "calories": 230,
-              "consumed": false
-            },
-            {
-              "id": "f-d3-1-2",
-              "name": "Cooked rice or macaroni (6 normal tablespoons)",
-              "portion": "6 tablespoons",
-              "icon": "bowl",
-              "protein": 5,
-              "carbs": 45,
-              "fats": 3,
-              "calories": 230,
-              "consumed": false
-            },
-            {
-              "id": "f-d3-1-3",
-              "name": "Available vegetables or salad",
-              "portion": "1 bowl",
-              "icon": "salad",
-              "protein": 2,
-              "carbs": 8,
-              "fats": 0,
-              "calories": 40,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d3-2",
-          "title": "2 normal pieces of meat + 6 normal tablespoons cooked rice or macaroni + available vegetables or salad",
-          "foods": [
-            {
-              "id": "f-d3-2-1",
-              "name": "2 normal pieces of meat",
-              "portion": "2 pieces",
-              "icon": "meat",
-              "protein": 40,
-              "carbs": 0,
-              "fats": 14,
-              "calories": 290,
-              "consumed": false
-            },
-            {
-              "id": "f-d3-2-2",
-              "name": "Cooked rice or macaroni (6 normal tablespoons)",
-              "portion": "6 tablespoons",
-              "icon": "bowl",
-              "protein": 5,
-              "carbs": 45,
-              "fats": 3,
-              "calories": 230,
-              "consumed": false
-            },
-            {
-              "id": "f-d3-2-3",
-              "name": "Available vegetables or salad",
-              "portion": "1 bowl",
-              "icon": "salad",
-              "protein": 2,
-              "carbs": 8,
-              "fats": 0,
-              "calories": 40,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d3-3",
-          "title": "About 4 kofta pieces + 6 normal tablespoons cooked rice or macaroni + available vegetables or salad",
-          "foods": [
-            {
-              "id": "f-d3-3-1",
-              "name": "About 4 kofta pieces",
-              "portion": "4 pieces",
-              "icon": "meat",
-              "protein": 32,
-              "carbs": 5,
-              "fats": 18,
-              "calories": 310,
-              "consumed": false
-            },
-            {
-              "id": "f-d3-3-2",
-              "name": "Cooked rice or macaroni (6 normal tablespoons)",
-              "portion": "6 tablespoons",
-              "icon": "bowl",
-              "protein": 5,
-              "carbs": 45,
-              "fats": 3,
-              "calories": 230,
-              "consumed": false
-            },
-            {
-              "id": "f-d3-3-3",
-              "name": "Available vegetables or salad",
-              "portion": "1 bowl",
-              "icon": "salad",
-              "protein": 2,
-              "carbs": 8,
-              "fats": 0,
-              "calories": 40,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d3-4",
-          "title": "Lentils: 6 to 9 normal tablespoons + half a medium baladi bread loaf",
-          "foods": [
-            {
-              "id": "f-d3-4-1",
-              "name": "Lentils (6 to 9 normal tablespoons)",
-              "portion": "6 to 9 tablespoons",
-              "icon": "bowl",
-              "protein": 15,
-              "carbs": 35,
-              "fats": 2,
-              "calories": 220,
-              "consumed": false
-            },
-            {
-              "id": "f-d3-4-2",
-              "name": "Half a medium baladi bread loaf",
-              "portion": "1/2 loaf",
-              "icon": "bread",
-              "protein": 4,
-              "carbs": 26,
-              "fats": 1,
-              "calories": 130,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d3-5",
-          "title": "Fried potatoes: 3 normal tablespoons + only 3 normal tablespoons rice or macaroni",
-          "foods": [
-            {
-              "id": "f-d3-5-1",
-              "name": "Fried potatoes (3 normal tablespoons)",
-              "portion": "3 tablespoons",
-              "icon": "salad",
-              "protein": 2,
-              "carbs": 22,
-              "fats": 8,
-              "calories": 170,
-              "consumed": false
-            },
-            {
-              "id": "f-d3-5-2",
-              "name": "Cooked rice or macaroni (only 3 normal tablespoons)",
-              "portion": "3 tablespoons",
-              "icon": "bowl",
-              "protein": 3,
-              "carbs": 22,
-              "fats": 2,
-              "calories": 115,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d3-6",
-          "title": "Macarona béchamel: 5 to 6 normal tablespoons, with no extra rice or bread",
-          "foods": [
-            {
-              "id": "f-d3-6-1",
-              "name": "Macarona béchamel (5 to 6 normal tablespoons)",
-              "portion": "5 to 6 tablespoons",
-              "icon": "bowl",
-              "protein": 18,
-              "carbs": 45,
-              "fats": 15,
-              "calories": 390,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d3-7",
-          "title": "Burger meal: 1 burger sandwich + a small amount of fries only if served",
-          "foods": [
-            {
-              "id": "f-d3-7-1",
-              "name": "Burger sandwich",
-              "portion": "1 sandwich",
-              "icon": "meat",
-              "protein": 24,
-              "carbs": 40,
-              "fats": 18,
-              "calories": 420,
-              "consumed": false
-            },
-            {
-              "id": "f-d3-7-2",
-              "name": "Small amount of fries (only if served)",
-              "portion": "small portion",
-              "icon": "salad",
-              "protein": 2,
-              "carbs": 25,
-              "fats": 8,
-              "calories": 180,
-              "consumed": false
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "m-day-4",
-      "name": "Final Meal",
-      "scheduledTime": "9:00 PM",
-      "order": 4,
-      "selectedOptionId": "opt-d4-1",
-      "consumed": false,
-      "notes": "Protein + carbohydrates",
-      "foods": [
-        {
-          "id": "f-d4-1-1",
-          "name": "3 whole eggs",
-          "portion": "3 whole eggs",
-          "icon": "egg",
-          "protein": 18,
-          "carbs": 1,
-          "fats": 15,
-          "calories": 215,
-          "consumed": false
-        },
-        {
-          "id": "f-d4-1-2",
-          "name": "1 medium baladi bread loaf",
-          "portion": "1 loaf",
-          "icon": "bread",
-          "protein": 8,
-          "carbs": 52,
-          "fats": 2,
-          "calories": 260,
-          "consumed": false
-        }
-      ],
-      "options": [
-        {
-          "id": "opt-d4-1",
-          "title": "3 whole eggs + 1 medium baladi bread loaf",
-          "foods": [
-            {
-              "id": "f-d4-1-1",
-              "name": "3 whole eggs",
-              "portion": "3 whole eggs",
-              "icon": "egg",
-              "protein": 18,
-              "carbs": 1,
-              "fats": 15,
-              "calories": 215,
-              "consumed": false
-            },
-            {
-              "id": "f-d4-1-2",
-              "name": "1 medium baladi bread loaf",
-              "portion": "1 loaf",
-              "icon": "bread",
-              "protein": 8,
-              "carbs": 52,
-              "fats": 2,
-              "calories": 260,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d4-2",
-          "title": "3 whole eggs + 2 medium boiled potatoes",
-          "foods": [
-            {
-              "id": "f-d4-2-1",
-              "name": "3 whole eggs",
-              "portion": "3 whole eggs",
-              "icon": "egg",
-              "protein": 18,
-              "carbs": 1,
-              "fats": 15,
-              "calories": 215,
-              "consumed": false
-            },
-            {
-              "id": "f-d4-2-2",
-              "name": "2 medium boiled potatoes",
-              "portion": "2 potatoes",
-              "icon": "salad",
-              "protein": 5,
-              "carbs": 56,
-              "fats": 0,
-              "calories": 250,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d4-3",
-          "title": "1 bowl ful medames + 1 medium baladi bread loaf",
-          "foods": [
-            {
-              "id": "f-d4-3-1",
-              "name": "1 bowl ful medames",
-              "portion": "1 bowl",
-              "icon": "bowl",
-              "protein": 14,
-              "carbs": 38,
-              "fats": 3,
-              "calories": 240,
-              "consumed": false
-            },
-            {
-              "id": "f-d4-3-2",
-              "name": "1 medium baladi bread loaf",
-              "portion": "1 loaf",
-              "icon": "bread",
-              "protein": 8,
-              "carbs": 52,
-              "fats": 2,
-              "calories": 260,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d4-4",
-          "title": "1 bowl ful medames + 1 medium boiled potato",
-          "foods": [
-            {
-              "id": "f-d4-4-1",
-              "name": "1 bowl ful medames",
-              "portion": "1 bowl",
-              "icon": "bowl",
-              "protein": 14,
-              "carbs": 38,
-              "fats": 3,
-              "calories": 240,
-              "consumed": false
-            },
-            {
-              "id": "f-d4-4-2",
-              "name": "1 medium boiled potato",
-              "portion": "1 potato",
-              "icon": "salad",
-              "protein": 3,
-              "carbs": 28,
-              "fats": 0,
-              "calories": 125,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d4-5",
-          "title": "150 g gebna areesh + baladi bread + 250 ml milk",
-          "foods": [
-            {
-              "id": "f-d4-5-1",
-              "name": "150 g gebna areesh",
-              "portion": "150 g",
-              "icon": "bowl",
-              "protein": 26,
-              "carbs": 4,
-              "fats": 2,
-              "calories": 140,
-              "consumed": false
-            },
-            {
-              "id": "f-d4-5-2",
-              "name": "Baladi bread",
-              "portion": "1 loaf",
-              "icon": "bread",
-              "protein": 8,
-              "carbs": 52,
-              "fats": 2,
-              "calories": 260,
-              "consumed": false
-            },
-            {
-              "id": "f-d4-5-3",
-              "name": "250 ml milk",
-              "portion": "250 ml",
-              "icon": "shake",
-              "protein": 8,
-              "carbs": 12,
-              "fats": 8,
-              "calories": 150,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d4-6",
-          "title": "150 g gebna areesh + boiled potatoes + 250 ml milk",
-          "foods": [
-            {
-              "id": "f-d4-6-1",
-              "name": "150 g gebna areesh",
-              "portion": "150 g",
-              "icon": "bowl",
-              "protein": 26,
-              "carbs": 4,
-              "fats": 2,
-              "calories": 140,
-              "consumed": false
-            },
-            {
-              "id": "f-d4-6-2",
-              "name": "Boiled potatoes",
-              "portion": "2 potatoes",
-              "icon": "salad",
-              "protein": 5,
-              "carbs": 56,
-              "fats": 0,
-              "calories": 250,
-              "consumed": false
-            },
-            {
-              "id": "f-d4-6-3",
-              "name": "250 ml milk",
-              "portion": "250 ml",
-              "icon": "shake",
-              "protein": 8,
-              "carbs": 12,
-              "fats": 8,
-              "calories": 150,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d4-7",
-          "title": "Leftover chicken breast, meat, or kofta + 5 to 6 normal tablespoons cooked rice or macaroni",
-          "foods": [
-            {
-              "id": "f-d4-7-1",
-              "name": "Leftover chicken breast, meat, or kofta",
-              "portion": "1 portion",
-              "icon": "chicken",
-              "protein": 35,
-              "carbs": 0,
-              "fats": 10,
-              "calories": 230,
-              "consumed": false
-            },
-            {
-              "id": "f-d4-7-2",
-              "name": "Cooked rice or macaroni (5 to 6 normal tablespoons)",
-              "portion": "5 to 6 tablespoons",
-              "icon": "bowl",
-              "protein": 5,
-              "carbs": 42,
-              "fats": 3,
-              "calories": 215,
-              "consumed": false
-            }
-          ]
-        },
-        {
-          "id": "opt-d4-8",
-          "title": "Outside emergency: ful sandwich + 250 ml milk",
-          "foods": [
-            {
-              "id": "f-d4-8-1",
-              "name": "Ful sandwich",
-              "portion": "1 sandwich",
-              "icon": "bread",
-              "protein": 10,
-              "carbs": 45,
-              "fats": 5,
-              "calories": 260,
-              "consumed": false
-            },
-            {
-              "id": "f-d4-8-2",
-              "name": "250 ml milk",
-              "portion": "250 ml",
-              "icon": "shake",
-              "protein": 8,
-              "carbs": 12,
-              "fats": 8,
-              "calories": 150,
-              "consumed": false
-            }
-          ]
-        }
-      ]
-    }
-  ]
-},
+          ]),
+          makeOption('opt-d5-g', 'Option G — Custom Snack', [CUSTOM_PLACEHOLDER_ITEM], true),
+        ],
+      }),
+    ],
+  },
 
   // =========================================================================
-  // VISIBLE ROUTINE 2: روتين التمرين الليلي
-  // Subtitle: للتمرين من ١٠:٠٠ مساءً إلى ١٢:٠٠ صباحًا
+  // ROUTINE 2 — NIGHT TRAINING
   // =========================================================================
   {
     id: 'routine-night-training',
-    name: 'روتين التمرين الليلي',
-    description: 'للتمرين من ١٠:٠٠ مساءً إلى ١٢:٠٠ صباحًا',
+    name: 'Night Training',
+    description:
+      'For evening or late workouts (6–8 PM, 10 PM–midnight, or 11 PM–1 AM). 4 meals + 5th post-workout option. Meals between 12:00–4:59 AM belong to the previous nutrition day (Africa/Cairo).',
     isCurrent: false,
     targetCalories: 0,
     targetProtein: 0,
     targetCarbs: 0,
     targetFats: 0,
-    waterCount: 8,
+    waterCount: 0,
     waterTarget: 12,
     supplements: [],
     meals: [
-      // 09:30 — الوجبة الأولى: الفطار (Same as Routine 1)
-      {
+      makeMeal({
         id: 'm-night-1',
-        name: 'الوجبة الأولى: الفطار',
-        scheduledTime: '09:30 AM',
+        name: 'Meal 1 — Breakfast',
+        scheduledTime: 'After waking',
         order: 1,
-        selectedOptionId: 'opt-n1-1',
-        consumed: false,
-        notes: 'بروتين + كربوهيدرات',
-        foods: [
-          {
-            id: 'f-n1-1',
-            name: '٣ بيضات كاملة مخفوقة (مسموح ملعقة شاي صغيرة سمنة أو زبدة)',
-            portion: '٣ بيضات كاملة',
-            icon: 'egg',
-            protein: 18,
-            carbs: 1,
-            fats: 15,
-            calories: 220,
-            consumed: false,
-          },
-          {
-            id: 'f-n1-2',
-            name: 'رغيف عيش بلدي متوسط أو بطاطستين مسلوقتين متوسطتين',
-            portion: 'رغيف عيش بلدي أو بطاطستين',
-            icon: 'bread',
-            protein: 8,
-            carbs: 55,
-            fats: 2,
-            calories: 270,
-            consumed: false,
-          },
-        ],
+        notes: 'Eat after waking when practical. Max 3 whole eggs/meal.',
         options: [
-          {
-            id: 'opt-n1-1',
-            title: '1. ٣ بيضات كاملة مخفوقة + رغيف عيش بلدي متوسط، أو بطاطستين مسلوقتين متوسطتين. مسموح ملعقة شاي صغيرة سمنة أو زبدة.',
-            foods: [
-              {
-                id: 'f-n1-1',
-                name: '٣ بيضات كاملة مخفوقة (مسموح ملعقة شاي صغيرة سمنة أو زبدة)',
-                portion: '٣ بيضات كاملة',
-                icon: 'egg',
-                protein: 18,
-                carbs: 1,
-                fats: 15,
-                calories: 220,
-                consumed: false,
-              },
-              {
-                id: 'f-n1-2',
-                name: 'رغيف عيش بلدي متوسط أو بطاطستين مسلوقتين متوسطتين',
-                portion: 'رغيف عيش بلدي أو بطاطستين',
-                icon: 'bread',
-                protein: 8,
-                carbs: 55,
-                fats: 2,
-                calories: 270,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n1-2',
-            title: '2. طبق فول متوسط + رغيف عيش بلدي متوسط، أو بطاطسة مسلوقة متوسطة. مسموح ملعقة شاي صغيرة زيت.',
-            foods: [
-              {
-                id: 'f-n1-3',
-                name: 'طبق فول متوسط (مسموح ملعقة شاي صغيرة زيت)',
-                portion: 'طبق متوسط',
-                icon: 'bowl',
-                protein: 14,
-                carbs: 38,
-                fats: 5,
-                calories: 250,
-                consumed: false,
-              },
-              {
-                id: 'f-n1-4',
-                name: 'رغيف عيش بلدي متوسط أو بطاطسة مسلوقة متوسطة',
-                portion: 'رغيف عيش أو بطاطسة',
-                icon: 'bread',
-                protein: 8,
-                carbs: 55,
-                fats: 2,
-                calories: 270,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n1-3',
-            title: '3. حوالي ١٥٠ جم جبنة قريش + رغيف عيش بلدي متوسط، أو بطاطستين مسلوقتين متوسطتين.',
-            foods: [
-              {
-                id: 'f-n1-5',
-                name: 'جبنة قريش',
-                portion: 'حوالي ١٥٠ جم',
-                icon: 'salad',
-                protein: 22,
-                carbs: 5,
-                fats: 2,
-                calories: 130,
-                consumed: false,
-              },
-              {
-                id: 'f-n1-6',
-                name: 'رغيف عيش بلدي متوسط أو بطاطستين مسلوقتين متوسطتين',
-                portion: 'رغيف عيش أو بطاطستين',
-                icon: 'bread',
-                protein: 8,
-                carbs: 55,
-                fats: 2,
-                calories: 270,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n1-4',
-            title: '4. اختيار سريع: سندوتش جبنة قريش في عيش بلدي + ٢٥٠ مل لبن.',
-            foods: [
-              {
-                id: 'f-n1-7',
-                name: 'سندوتش جبنة قريش في عيش بلدي',
-                portion: 'سندوتش واحد',
-                icon: 'bread',
-                protein: 18,
-                carbs: 45,
-                fats: 3,
-                calories: 280,
-                consumed: false,
-              },
-              {
-                id: 'f-n1-8',
-                name: 'لبن',
-                portion: '٢٥٠ مل لبن',
-                icon: 'shake',
-                protein: 8,
-                carbs: 12,
-                fats: 8,
-                calories: 150,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n1-5',
-            title: '5. اختيار طوارئ من الخارج: سندوتش فول. لو غير متاح: سندوتش جبنة بيضاء. فطيرة الجبنة فقط عند الضرورة.',
-            foods: [
-              {
-                id: 'f-n1-9',
-                name: 'سندوتش فول أو جبنة بيضاء من الخارج',
-                portion: 'سندوتش (فطيرة الجبنة فقط عند الضرورة)',
-                icon: 'bread',
-                protein: 10,
-                carbs: 35,
-                fats: 6,
-                calories: 230,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n1-6',
-            title: '6. طوارئ بدون بروتين: بطاطسة مسلوقة متوسطة + نصف رغيف عيش بلدي متوسط + ٢٥٠ مل لبن.',
-            foods: [
-              {
-                id: 'f-n1-10',
-                name: 'بطاطسة مسلوقة متوسطة',
-                portion: 'بطاطسة متوسطة',
-                icon: 'bowl',
-                protein: 3,
-                carbs: 30,
-                fats: 0,
-                calories: 130,
-                consumed: false,
-              },
-              {
-                id: 'f-n1-11',
-                name: 'نصف رغيف عيش بلدي متوسط',
-                portion: 'نصف رغيف عيش',
-                icon: 'bread',
-                protein: 4,
-                carbs: 27,
-                fats: 1,
-                calories: 135,
-                consumed: false,
-              },
-              {
-                id: 'f-n1-12',
-                name: 'لبن',
-                portion: '٢٥٠ مل لبن',
-                icon: 'shake',
-                protein: 8,
-                carbs: 12,
-                fats: 8,
-                calories: 150,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n1-7',
-            title: '7. وجبة مخصصة: استخدم خاصية الإدخال اليدوي الموجودة بالفعل.',
-            isCustom: true,
-            foods: [
-              {
-                id: 'f-n1-13',
-                name: 'وجبة مخصصة (إدخال يدوي)',
-                portion: 'حسب المتاح',
-                icon: 'bowl',
-                protein: 0,
-                carbs: 0,
-                fats: 0,
-                calories: 0,
-                consumed: false,
-              },
-            ],
-          },
+          makeOption('opt-n1-a', 'Option A — Scrambled Eggs', [
+            EGGS_2,
+            COOKING_FAT_NORMAL,
+            BALADI_1,
+            TOMATO_CUCUMBER,
+          ]),
+          makeOption('opt-n1-b', 'Option B — Ful Breakfast', [
+            FUL_BOWL,
+            BALADI_1,
+            OIL_OR_TAHINI,
+          ]),
+          makeOption('opt-n1-c', 'Option C — Gebna Areesh Breakfast', [
+            GEBNA_AREESH_60,
+            BALADI_1,
+            { ...MILK_250, portion: '~250 ml milk (optional)' },
+          ]),
+          makeOption('opt-n1-d', 'Option D — Boiled Potatoes', [
+            BOILED_POTATOES_2,
+            {
+              name: 'Eggs (2 whole), ful, or gebna areesh (~60 g)',
+              portion: 'Pick 1 protein serving',
+              calories: 145,
+              protein: 12,
+              carbs: 1,
+              fats: 10,
+              icon: 'egg',
+            },
+          ]),
+          makeOption('opt-n1-e', 'Option E — Small Bakery Cheese Sandwich', [
+            BAKERY_CHEESE_SANDWICH,
+            { ...MILK_250, portion: '~250 ml milk (optional)' },
+          ]),
+          makeOption('opt-n1-f', 'Option F — Custom Breakfast', [CUSTOM_PLACEHOLDER_ITEM], true),
         ],
-      },
-
-      // 13:00 — سناك مرن
-      {
+      }),
+      makeMeal({
         id: 'm-night-2',
-        name: 'سناك مرن',
-        scheduledTime: '01:00 PM',
+        name: 'Meal 2 — Midday Meal',
+        scheduledTime: '~3–4h after breakfast',
         order: 2,
-        selectedOptionId: 'opt-n2-1',
-        consumed: false,
-        notes: 'يمنع وجود فترة طويلة جدًا قبل الغداء العائلي. يظهر كوجبة اختيارية عند وجود أكثر من ٤ ساعات حتى الغداء.',
-        foods: [
-          {
-            id: 'f-n2-1',
-            name: 'جبنة قريش',
-            portion: 'حوالي ١٠٠ جم',
-            icon: 'salad',
-            protein: 15,
-            carbs: 3,
-            fats: 1,
-            calories: 85,
-            consumed: false,
-          },
-          {
-            id: 'f-n2-2',
-            name: 'نصف رغيف عيش بلدي متوسط أو بطاطسة مسلوقة متوسطة',
-            portion: 'نصف رغيف عيش أو بطاطسة',
-            icon: 'bread',
-            protein: 4,
-            carbs: 27,
-            fats: 1,
-            calories: 135,
-            consumed: false,
-          },
-        ],
+        notes: 'Flexible midday meal before family lunch.',
         options: [
-          {
-            id: 'opt-n2-1',
-            title: '1. حوالي ١٠٠ جم جبنة قريش + نصف رغيف عيش بلدي متوسط، أو بطاطسة مسلوقة متوسطة.',
-            foods: [
-              {
-                id: 'f-n2-1',
-                name: 'جبنة قريش',
-                portion: 'حوالي ١٠٠ جم',
-                icon: 'salad',
-                protein: 15,
-                carbs: 3,
-                fats: 1,
-                calories: 85,
-                consumed: false,
-              },
-              {
-                id: 'f-n2-2',
-                name: 'نصف رغيف عيش بلدي متوسط أو بطاطسة مسلوقة متوسطة',
-                portion: 'نصف رغيف عيش أو بطاطسة',
-                icon: 'bread',
-                protein: 4,
-                carbs: 27,
-                fats: 1,
-                calories: 135,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n2-2',
-            title: '2. ثلاثة أرباع طبق فول + نصف رغيف عيش بلدي متوسط، أو بطاطسة مسلوقة متوسطة.',
-            foods: [
-              {
-                id: 'f-n2-3',
-                name: 'ثلاثة أرباع طبق فول',
-                portion: '٣/٤ طبق فول',
-                icon: 'bowl',
-                protein: 10,
-                carbs: 28,
-                fats: 3,
-                calories: 180,
-                consumed: false,
-              },
-              {
-                id: 'f-n2-4',
-                name: 'نصف رغيف عيش بلدي متوسط أو بطاطسة مسلوقة متوسطة',
-                portion: 'نصف رغيف عيش أو بطاطسة',
-                icon: 'bread',
-                protein: 4,
-                carbs: 27,
-                fats: 1,
-                calories: 135,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n2-3',
-            title: '3. بيضتان كاملتان + نصف رغيف عيش بلدي متوسط، أو بطاطسة مسلوقة متوسطة.',
-            foods: [
-              {
-                id: 'f-n2-5',
-                name: 'بيضتان كاملتان',
-                portion: 'بيضتان كاملتان',
-                icon: 'egg',
-                protein: 12,
-                carbs: 1,
-                fats: 10,
-                calories: 140,
-                consumed: false,
-              },
-              {
-                id: 'f-n2-6',
-                name: 'نصف رغيف عيش بلدي متوسط أو بطاطسة مسلوقة متوسطة',
-                portion: 'نصف رغيف عيش أو بطاطسة',
-                icon: 'bread',
-                protein: 4,
-                carbs: 27,
-                fats: 1,
-                calories: 135,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n2-4',
-            title: '4. اختيار سريع: ٢٥٠ مل لبن مع مانجا، أو ٢٥٠ مل لبن مع ٤ بلحات سكري.',
-            foods: [
-              {
-                id: 'f-n2-7',
-                name: 'لبن مع مانجا أو ٤ بلحات سكري',
-                portion: '٢٥٠ مل لبن + مانجا أو ٤ بلحات',
-                icon: 'shake',
-                protein: 8,
-                carbs: 45,
-                fats: 8,
-                calories: 280,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n2-5',
-            title: '5. اختيار من الخارج: سندوتش فول أو سندوتش جبنة بيضاء.',
-            foods: [
-              {
-                id: 'f-n2-8',
-                name: 'سندوتش فول أو سندوتش جبنة بيضاء',
-                portion: 'سندوتش واحد',
-                icon: 'bread',
-                protein: 8,
-                carbs: 30,
-                fats: 5,
-                calories: 200,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n2-6',
-            title: '6. وجبة مخصصة: استخدم خاصية الإدخال اليدوي الموجودة بالفعل.',
-            isCustom: true,
-            foods: [
-              {
-                id: 'f-n2-9',
-                name: 'وجبة مخصصة (إدخال يدوي)',
-                portion: 'حسب المتاح',
-                icon: 'bowl',
-                protein: 0,
-                carbs: 0,
-                fats: 0,
-                calories: 0,
-                consumed: false,
-              },
-            ],
-          },
+          makeOption('opt-n2-a', 'Option A — Ful & Baladi Bread', [
+            FUL_BOWL,
+            BALADI_1,
+            OIL_OR_TAHINI,
+          ]),
+          makeOption('opt-n2-b', 'Option B — Eggs & Bread', [
+            EGGS_2,
+            COOKING_FAT_NORMAL,
+            BALADI_1,
+          ]),
+          makeOption('opt-n2-c', 'Option C — Gebna Areesh & Bread', [
+            GEBNA_AREESH_60,
+            BALADI_1,
+            { ...MILK_250, portion: '~250 ml milk (optional)' },
+          ]),
+          makeOption('opt-n2-d', 'Option D — Boiled Potatoes & Protein', [
+            BOILED_POTATOES_2,
+            {
+              name: 'Available protein food',
+              portion: 'Eggs, ful, gebna areesh, or meat',
+              calories: 145,
+              protein: 12,
+              carbs: 1,
+              fats: 10,
+              icon: 'egg',
+            },
+          ]),
+          makeOption('opt-n2-e', 'Option E — Portion of Family Meal (if ready)', [
+            {
+              name: 'Portion of family meal',
+              portion: 'Household serving if ready',
+              calories: 400,
+              protein: 28,
+              carbs: 40,
+              fats: 14,
+              icon: 'bowl',
+            },
+          ]),
+          makeOption('opt-n2-f', 'Option F — Custom Meal', [CUSTOM_PLACEHOLDER_ITEM], true),
         ],
-      },
-
-      // 18:00 — الغداء العائلي المرن (Same as Routine 1)
-      {
+      }),
+      makeMeal({
         id: 'm-night-3',
-        name: 'الغداء العائلي المرن',
-        scheduledTime: '06:00 PM',
+        name: 'Meal 3 — Family Lunch',
+        scheduledTime: 'Family meal time',
         order: 3,
-        selectedOptionId: 'opt-n3-1',
-        consumed: false,
-        notes: 'بروتين أساسي + كربوهيدرات + خضار متاح.',
-        foods: [
-          {
-            id: 'f-n3-1',
-            name: 'صدر فراخ كامل',
-            portion: 'صدر فراخ كامل',
-            icon: 'chicken',
-            protein: 45,
-            carbs: 0,
-            fats: 5,
-            calories: 230,
-            consumed: false,
-          },
-          {
-            id: 'f-n3-2',
-            name: 'رز أو مكرونة',
-            portion: '٦ ملاعق أكل عادية في يوم التمرين',
-            icon: 'bowl',
-            protein: 4,
-            carbs: 40,
-            fats: 2,
-            calories: 200,
-            consumed: false,
-          },
-          {
-            id: 'f-n3-3',
-            name: 'سلطة أو خضار الغداء العائلي المتاح',
-            portion: 'طبق سلطة أو خضار مطبوخ متاح',
-            icon: 'salad',
-            protein: 2,
-            carbs: 8,
-            fats: 1,
-            calories: 50,
-            consumed: false,
-          },
-        ],
-        options: [
-          {
-            id: 'opt-n3-1',
-            title: 'فراخ: صدر فراخ كامل + ٦ ملاعق أكل عادية رز أو مكرونة + خضار أو سلطة متاحة.',
-            foods: [
-              {
-                id: 'f-n3-1',
-                name: 'صدر فراخ كامل',
-                portion: 'صدر فراخ كامل',
-                icon: 'chicken',
-                protein: 45,
-                carbs: 0,
-                fats: 5,
-                calories: 230,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-2',
-                name: 'رز أو مكرونة',
-                portion: '٦ ملاعق أكل عادية',
-                icon: 'bowl',
-                protein: 4,
-                carbs: 40,
-                fats: 2,
-                calories: 200,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-3',
-                name: 'سلطة أو خضار الغداء المتاح',
-                portion: 'حسب المتاح',
-                icon: 'salad',
-                protein: 2,
-                carbs: 8,
-                fats: 1,
-                calories: 50,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n3-2',
-            title: 'لحمة: قطعتان عاديتان (٣ قطع لو القطع صغيرة) + ٦ ملاعق أكل عادية رز أو مكرونة + خضار متاح.',
-            foods: [
-              {
-                id: 'f-n3-4',
-                name: 'لحمة',
-                portion: 'قطعتان عاديتان (٣ قطع لو صغيرة)',
-                icon: 'meat',
-                protein: 40,
-                carbs: 0,
-                fats: 12,
-                calories: 270,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-5',
-                name: 'رز أو مكرونة',
-                portion: '٦ ملاعق أكل عادية',
-                icon: 'bowl',
-                protein: 4,
-                carbs: 40,
-                fats: 2,
-                calories: 200,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-6',
-                name: 'سلطة أو خضار الغداء المتاح',
-                portion: 'حسب المتاح',
-                icon: 'salad',
-                protein: 2,
-                carbs: 8,
-                fats: 1,
-                calories: 50,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n3-3',
-            title: 'كفتة: حوالي ٤ قطع + ٦ ملاعق أكل عادية رز أو مكرونة + خضار متاح.',
-            foods: [
-              {
-                id: 'f-n3-7',
-                name: 'كفتة',
-                portion: 'حوالي ٤ قطع',
-                icon: 'meat',
-                protein: 30,
-                carbs: 6,
-                fats: 16,
-                calories: 290,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-8',
-                name: 'رز أو مكرونة',
-                portion: '٦ ملاعق أكل عادية',
-                icon: 'bowl',
-                protein: 4,
-                carbs: 40,
-                fats: 2,
-                calories: 200,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-9',
-                name: 'سلطة أو خضار الغداء المتاح',
-                portion: 'حسب المتاح',
-                icon: 'salad',
-                protein: 2,
-                carbs: 8,
-                fats: 1,
-                calories: 50,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n3-4',
-            title: 'عدس عند توفره: من ٦ إلى ٩ ملاعق أكل عادية + نصف رغيف عيش بلدي + خضار متاح.',
-            foods: [
-              {
-                id: 'f-n3-10',
-                name: 'عدس مطبوخ',
-                portion: 'من ٦ إلى ٩ ملاعق أكل عادية',
-                icon: 'bowl',
-                protein: 16,
-                carbs: 35,
-                fats: 3,
-                calories: 230,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-11',
-                name: 'عيش بلدي',
-                portion: 'نصف رغيف عيش بلدي',
-                icon: 'bread',
-                protein: 4,
-                carbs: 27,
-                fats: 1,
-                calories: 135,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-12',
-                name: 'سلطة أو خضار متاح',
-                portion: 'حسب المتاح',
-                icon: 'salad',
-                protein: 2,
-                carbs: 8,
-                fats: 1,
-                calories: 50,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n3-5',
-            title: 'بطاطس محمرة مع الغداء: ٣ ملاعق أكل فقط + ومعها ٣ ملاعق رز أو مكرونة فقط + بروتين الغداء.',
-            foods: [
-              {
-                id: 'f-n3-13',
-                name: 'بروتين الغداء (فراخ أو لحمة أو كفتة)',
-                portion: 'حسب المتاح في وجبة العائلة',
-                icon: 'meat',
-                protein: 38,
-                carbs: 0,
-                fats: 8,
-                calories: 240,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-14',
-                name: 'بطاطس محمرة',
-                portion: '٣ ملاعق أكل فقط',
-                icon: 'bowl',
-                protein: 2,
-                carbs: 18,
-                fats: 7,
-                calories: 140,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-15',
-                name: 'رز أو مكرونة',
-                portion: '٣ ملاعق أكل فقط',
-                icon: 'bowl',
-                protein: 2,
-                carbs: 20,
-                fats: 1,
-                calories: 100,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n3-6',
-            title: 'مكرونة بالبشاميل: من ٥ إلى ٦ ملاعق أكل (بدون رز أو عيش إضافي) + بروتين وسلطة.',
-            foods: [
-              {
-                id: 'f-n3-16',
-                name: 'مكرونة بالبشاميل',
-                portion: 'من ٥ إلى ٦ ملاعق أكل (بدون رز أو عيش إضافي)',
-                icon: 'bowl',
-                protein: 16,
-                carbs: 38,
-                fats: 14,
-                calories: 340,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-17',
-                name: 'سلطة أو خضار متاح',
-                portion: 'حسب المتاح',
-                icon: 'salad',
-                protein: 2,
-                carbs: 8,
-                fats: 1,
-                calories: 50,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n3-7',
-            title: 'برجر: سندوتش برجر واحد + كمية صغيرة من البطاطس فقط لو موجودة.',
-            foods: [
-              {
-                id: 'f-n3-18',
-                name: 'سندوتش برجر',
-                portion: 'سندوتش برجر واحد',
-                icon: 'meat',
-                protein: 26,
-                carbs: 32,
-                fats: 14,
-                calories: 360,
-                consumed: false,
-              },
-              {
-                id: 'f-n3-19',
-                name: 'بطاطس محمرة',
-                portion: 'كمية صغيرة فقط لو مقدمة مع الوجبة',
-                icon: 'bowl',
-                protein: 2,
-                carbs: 18,
-                fats: 6,
-                calories: 130,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n3-8',
-            title: 'سندوتشات: استخدم العيش المتاح وسجله يدويًا.',
-            foods: [
-              {
-                id: 'f-n3-20',
-                name: 'سندوتشات عائلية (استخدم العيش المتاح وسجله يدويًا)',
-                portion: 'حسب المتاح',
-                icon: 'bread',
-                protein: 25,
-                carbs: 45,
-                fats: 10,
-                calories: 370,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n3-9',
-            title: 'وجبة مخصصة: استخدم خاصية الإدخال اليدوي الموجودة بالفعل.',
-            isCustom: true,
-            foods: [
-              {
-                id: 'f-n3-21',
-                name: 'وجبة عائلية مخصصة (إدخال يدوي)',
-                portion: 'سجل أي أكل عائلي متاح',
-                icon: 'bowl',
-                protein: 0,
-                carbs: 0,
-                fats: 0,
-                calories: 0,
-                consumed: false,
-              },
-            ],
-          },
-        ],
-      },
-
-      // 20:30 إلى 21:00 — وجبة قبل التمرين (Same as Routine 1)
-      {
+        notes:
+          'Same family lunch choices as Daytime Training. Rice/macaroni start ~6 standard tbsp. Include vegetables when available. Adjust to hunger & training needs.',
+        options: buildFamilyLunchOptions('opt-n3'),
+      }),
+      makeMeal({
         id: 'm-night-4',
-        name: 'وجبة قبل التمرين',
-        scheduledTime: '08:30 PM',
+        name: 'Meal 4 — Pre-Workout Meal',
+        scheduledTime: '~1.5–3h before training',
         order: 4,
-        selectedOptionId: 'opt-n4-1',
-        consumed: false,
-        notes: 'بروتين + كربوهيدرات؛ وجبة بسيطة قبل التمرين.',
-        foods: [
-          {
-            id: 'f-n4-1',
-            name: 'بيضتان كاملتان',
-            portion: 'بيضتان كاملتان',
-            icon: 'egg',
-            protein: 12,
-            carbs: 1,
-            fats: 10,
-            calories: 140,
-            consumed: false,
-          },
-          {
-            id: 'f-n4-2',
-            name: 'نصف إلى رغيف عيش بلدي متوسط، أو بطاطسة مسلوقة متوسطة',
-            portion: 'نصف إلى رغيف عيش أو بطاطسة',
-            icon: 'bread',
-            protein: 5,
-            carbs: 35,
-            fats: 1,
-            calories: 170,
-            consumed: false,
-          },
-        ],
+        notes:
+          'Avoid forcing a large meal right before training. Pick familiar foods that sit comfortably.',
         options: [
-          {
-            id: 'opt-n4-1',
-            title: '1. بيضتان كاملتان + نصف إلى رغيف عيش بلدي متوسط، أو بطاطسة مسلوقة متوسطة.',
-            foods: [
-              {
-                id: 'f-n4-1',
-                name: 'بيضتان كاملتان',
-                portion: 'بيضتان كاملتان',
-                icon: 'egg',
-                protein: 12,
-                carbs: 1,
-                fats: 10,
-                calories: 140,
-                consumed: false,
-              },
-              {
-                id: 'f-n4-2',
-                name: 'نصف إلى رغيف عيش بلدي متوسط، أو بطاطسة مسلوقة متوسطة',
-                portion: 'نصف إلى رغيف عيش أو بطاطسة',
-                icon: 'bread',
-                protein: 5,
-                carbs: 35,
-                fats: 1,
-                calories: 170,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n4-2',
-            title: '2. ثلاثة أرباع طبق فول + نصف رغيف عيش بلدي متوسط، أو بطاطسة مسلوقة متوسطة.',
-            foods: [
-              {
-                id: 'f-n4-3',
-                name: 'ثلاثة أرباع طبق فول',
-                portion: '٣/٤ طبق فول',
-                icon: 'bowl',
-                protein: 10,
-                carbs: 28,
-                fats: 3,
-                calories: 180,
-                consumed: false,
-              },
-              {
-                id: 'f-n4-4',
-                name: 'نصف رغيف عيش بلدي متوسط أو بطاطسة مسلوقة متوسطة',
-                portion: 'نصف رغيف عيش أو بطاطسة',
-                icon: 'bread',
-                protein: 4,
-                carbs: 27,
-                fats: 1,
-                calories: 135,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n4-3',
-            title: '3. حوالي ١٠٠ جم جبنة قريش + نصف رغيف عيش بلدي متوسط، أو بطاطسة مسلوقة متوسطة.',
-            foods: [
-              {
-                id: 'f-n4-5',
-                name: 'جبنة قريش',
-                portion: 'حوالي ١٠٠ جم',
-                icon: 'salad',
-                protein: 15,
-                carbs: 3,
-                fats: 1,
-                calories: 85,
-                consumed: false,
-              },
-              {
-                id: 'f-n4-6',
-                name: 'نصف رغيف عيش بلدي متوسط أو بطاطسة مسلوقة متوسطة',
-                portion: 'نصف رغيف عيش أو بطاطسة',
-                icon: 'bread',
-                protein: 4,
-                carbs: 27,
-                fats: 1,
-                calories: 135,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n4-4',
-            title: '4. طوارئ من الخارج: سندوتش فول.',
-            foods: [
-              {
-                id: 'f-n4-7',
-                name: 'سندوتش فول من الخارج',
-                portion: 'سندوتش واحد',
-                icon: 'bread',
-                protein: 8,
-                carbs: 30,
-                fats: 4,
-                calories: 190,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n4-5',
-            title: '5. اختيار سريع عند ضيق الوقت فقط: ٢٥٠ مل لبن مع مانجا، أو ٢٥٠ مل لبن مع ٤ بلحات سكري، أو شاي بملعقة شاي صغيرة سكر، أو ملعقة كبيرة عسل مع لبن أو شاي.',
-            foods: [
-              {
-                id: 'f-n4-8',
-                name: 'لبن مع مانجا أو ٤ بلحات سكري / شاي بسكر أو ملعقة عسل',
-                portion: '٢٥٠ مل لبن + مانجا أو بلح أو شاي/عسل',
-                icon: 'shake',
-                protein: 8,
-                carbs: 45,
-                fats: 8,
-                calories: 280,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n4-6',
-            title: '6. وجبة مخصصة: استخدم خاصية الإدخال اليدوي الموجودة بالفعل.',
-            isCustom: true,
-            foods: [
-              {
-                id: 'f-n4-9',
-                name: 'وجبة مخصصة (إدخال يدوي)',
-                portion: 'حسب المتاح',
-                icon: 'bowl',
-                protein: 0,
-                carbs: 0,
-                fats: 0,
-                calories: 0,
-                consumed: false,
-              },
-            ],
-          },
+          makeOption('opt-n4-a', 'Option A — Rice with Vermicelli & Chicken/Meat', [
+            RICE_VERMICELLI_6,
+            {
+              name: 'Available chicken breast or meat',
+              portion: 'Comfortable portion',
+              calories: 220,
+              protein: 32,
+              carbs: 0,
+              fats: 9,
+              icon: 'chicken',
+            },
+          ]),
+          makeOption('opt-n4-b', 'Option B — Plain Macaroni & Protein', [
+            MACARONI_6,
+            {
+              name: 'Available protein',
+              portion: 'Comfortable portion',
+              calories: 220,
+              protein: 30,
+              carbs: 1,
+              fats: 9,
+              icon: 'meat',
+            },
+          ]),
+          makeOption('opt-n4-c', 'Option C — Baladi Bread with Ful or Gebna Areesh', [
+            BALADI_1,
+            {
+              name: 'Ful or gebna areesh',
+              portion: '1 usual serving',
+              calories: 145,
+              protein: 11,
+              carbs: 18,
+              fats: 3,
+              icon: 'bowl',
+            },
+          ]),
+          makeOption('opt-n4-d', 'Option D — Boiled Potatoes & 2 Whole Eggs', [
+            BOILED_POTATOES_2,
+            EGGS_2,
+          ]),
+          makeOption('opt-n4-e', 'Option E — Small Cheese Sandwich & Milk', [
+            BAKERY_CHEESE_SANDWICH,
+            { ...MILK_250, portion: '~250 ml milk (if tolerated)' },
+          ]),
+          makeOption('opt-n4-f', 'Option F — Familiar Family Meal', [
+            {
+              name: 'Familiar family meal',
+              portion: 'Comfortable pre-workout portion',
+              calories: 380,
+              protein: 24,
+              carbs: 42,
+              fats: 12,
+              icon: 'bowl',
+            },
+          ]),
+          makeOption('opt-n4-g', 'Option G — Custom Pre-Workout Meal', [CUSTOM_PLACEHOLDER_ITEM], true),
         ],
-      },
-
-      // 00:15 — وجبة بعد التمرين / العشاء (Same as Routine 1 final meal)
-      {
+      }),
+      makeMeal({
         id: 'm-night-5',
-        name: 'وجبة بعد التمرين / العشاء',
-        scheduledTime: '12:15 AM',
+        name: 'Meal 5 — Post-Workout',
+        scheduledTime: 'After training if hungry',
         order: 5,
-        selectedOptionId: 'opt-n5-1',
-        consumed: false,
-        notes: 'بروتين + كربوهيدرات',
-        foods: [
-          {
-            id: 'f-n5-1',
-            name: '٣ بيضات كاملة',
-            portion: '٣ بيضات كاملة',
-            icon: 'egg',
-            protein: 18,
-            carbs: 1,
-            fats: 15,
-            calories: 210,
-            consumed: false,
-          },
-          {
-            id: 'f-n5-2',
-            name: 'رغيف عيش بلدي متوسط أو بطاطستين مسلوقتين متوسطتين',
-            portion: 'رغيف عيش بلدي أو بطاطستين',
-            icon: 'bread',
-            protein: 8,
-            carbs: 55,
-            fats: 2,
-            calories: 270,
-            consumed: false,
-          },
-        ],
+        notes:
+          'Eat if hungry or last meal was hours ago. Do not force a large meal when full, and do not skip just because training ended after midnight.',
         options: [
-          {
-            id: 'opt-n5-1',
-            title: '1. ٣ بيضات كاملة + رغيف عيش بلدي متوسط، أو بطاطستين مسلوقتين متوسطتين.',
-            foods: [
-              {
-                id: 'f-n5-1',
-                name: '٣ بيضات كاملة',
-                portion: '٣ بيضات كاملة',
-                icon: 'egg',
-                protein: 18,
-                carbs: 1,
-                fats: 15,
-                calories: 210,
-                consumed: false,
-              },
-              {
-                id: 'f-n5-2',
-                name: 'رغيف عيش بلدي متوسط أو بطاطستين مسلوقتين متوسطتين',
-                portion: 'رغيف عيش بلدي أو بطاطستين',
-                icon: 'bread',
-                protein: 8,
-                carbs: 55,
-                fats: 2,
-                calories: 270,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n5-2',
-            title: '2. طبق فول + رغيف عيش بلدي متوسط، أو بطاطسة مسلوقة متوسطة.',
-            foods: [
-              {
-                id: 'f-n5-3',
-                name: 'طبق فول',
-                portion: 'طبق فول متوسط',
-                icon: 'bowl',
-                protein: 14,
-                carbs: 38,
-                fats: 4,
-                calories: 240,
-                consumed: false,
-              },
-              {
-                id: 'f-n5-4',
-                name: 'رغيف عيش بلدي متوسط أو بطاطسة مسلوقة متوسطة',
-                portion: 'رغيف عيش بلدي أو بطاطسة',
-                icon: 'bread',
-                protein: 8,
-                carbs: 55,
-                fats: 2,
-                calories: 270,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n5-3',
-            title: '3. حوالي ١٥٠ جم جبنة قريش + عيش أو بطاطس مسلوقة + ٢٥٠ مل لبن.',
-            foods: [
-              {
-                id: 'f-n5-5',
-                name: 'جبنة قريش',
-                portion: 'حوالي ١٥٠ جم',
-                icon: 'salad',
-                protein: 22,
-                carbs: 5,
-                fats: 2,
-                calories: 130,
-                consumed: false,
-              },
-              {
-                id: 'f-n5-6',
-                name: 'عيش بلدي أو بطاطس مسلوقة',
-                portion: 'رغيف بلدي أو بطاطس مسلوقة',
-                icon: 'bread',
-                protein: 8,
-                carbs: 55,
-                fats: 2,
-                calories: 270,
-                consumed: false,
-              },
-              {
-                id: 'f-n5-7',
-                name: 'لبن',
-                portion: '٢٥٠ مل لبن',
-                icon: 'shake',
-                protein: 8,
-                carbs: 12,
-                fats: 8,
-                calories: 150,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n5-4',
-            title: '4. بواقي فراخ أو لحمة أو كفتة + من ٥ إلى ٦ ملاعق أكل عادية رز أو مكرونة.',
-            foods: [
-              {
-                id: 'f-n5-8',
-                name: 'بواقي فراخ أو لحمة أو كفتة الغداء',
-                portion: 'صدر فراخ أو قطعتان لحمة أو ٤ كفتة',
-                icon: 'meat',
-                protein: 35,
-                carbs: 0,
-                fats: 8,
-                calories: 220,
-                consumed: false,
-              },
-              {
-                id: 'f-n5-9',
-                name: 'رز أو مكرونة',
-                portion: 'من ٥ إلى ٦ ملاعق أكل عادية',
-                icon: 'bowl',
-                protein: 4,
-                carbs: 38,
-                fats: 2,
-                calories: 190,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n5-5',
-            title: '5. طوارئ من الخارج: سندوتش فول + ٢٥٠ مل لبن.',
-            foods: [
-              {
-                id: 'f-n5-10',
-                name: 'سندوتش فول من الخارج',
-                portion: 'سندوتش واحد',
-                icon: 'bread',
-                protein: 8,
-                carbs: 30,
-                fats: 4,
-                calories: 190,
-                consumed: false,
-              },
-              {
-                id: 'f-n5-11',
-                name: 'لبن',
-                portion: '٢٥٠ مل لبن',
-                icon: 'shake',
-                protein: 8,
-                carbs: 12,
-                fats: 8,
-                calories: 150,
-                consumed: false,
-              },
-            ],
-          },
-          {
-            id: 'opt-n5-6',
-            title: '6. وجبة مخصصة: استخدم خاصية الإدخال اليدوي الموجودة بالفعل.',
-            isCustom: true,
-            foods: [
-              {
-                id: 'f-n5-12',
-                name: 'وجبة مخصصة (إدخال يدوي)',
-                portion: 'حسب المتاح',
-                icon: 'bowl',
-                protein: 0,
-                carbs: 0,
-                fats: 0,
-                calories: 0,
-                consumed: false,
-              },
-            ],
-          },
+          makeOption('opt-n5-a', 'Option A — Leftover Family Food', [
+            {
+              name: 'Leftover family food',
+              portion: 'Normal portion',
+              calories: 400,
+              protein: 28,
+              carbs: 40,
+              fats: 14,
+              icon: 'bowl',
+            },
+          ]),
+          makeOption('opt-n5-b', 'Option B — 2 Whole Scrambled Eggs & Bread', [
+            EGGS_2,
+            COOKING_FAT_NORMAL,
+            BALADI_1,
+          ]),
+          makeOption('opt-n5-c', 'Option C — Gebna Areesh & Bread', [
+            GEBNA_AREESH_60,
+            BALADI_HALF_TO_ONE,
+          ]),
+          makeOption('opt-n5-d', 'Option D — 250 ml Milk & Bread / Snack', [
+            MILK_250,
+            {
+              name: 'Baladi bread or available snack',
+              portion: '1/2–1 loaf or light snack',
+              calories: 190,
+              protein: 6,
+              carbs: 38,
+              fats: 1,
+              icon: 'bread',
+            },
+          ]),
+          makeOption('opt-n5-e', 'Option E — Boiled Potatoes & Protein', [
+            BOILED_POTATOES_2,
+            {
+              name: 'Available protein food',
+              portion: 'Eggs, ful, gebna areesh, or leftover meat',
+              calories: 145,
+              protein: 12,
+              carbs: 1,
+              fats: 10,
+              icon: 'egg',
+            },
+          ]),
+          makeOption('opt-n5-f', 'Option F — Custom Post-Workout Meal', [CUSTOM_PLACEHOLDER_ITEM], true),
         ],
-      },
+      }),
+    ],
+  },
+
+  // =========================================================================
+  // ROUTINE 3 — REST DAY
+  // =========================================================================
+  {
+    id: 'routine-rest-day',
+    name: 'Rest Day',
+    description:
+      '4 balanced meals (~3–4h apart) + optional 5th snack. Rest days still need enough food for growth and recovery — do not skip meals or remove carbs automatically.',
+    isCurrent: false,
+    targetCalories: 0,
+    targetProtein: 0,
+    targetCarbs: 0,
+    targetFats: 0,
+    waterCount: 0,
+    waterTarget: 12,
+    supplements: [],
+    meals: [
+      makeMeal({
+        id: 'm-rest-1',
+        name: 'Meal 1 — Breakfast',
+        scheduledTime: 'After waking',
+        order: 1,
+        notes: 'Keep balanced protein & carbs on rest days.',
+        options: [
+          makeOption('opt-r1-a', 'Option A — Scrambled Eggs & Baladi Loaf', [
+            EGGS_2,
+            COOKING_FAT_NORMAL,
+            BALADI_1,
+          ]),
+          makeOption('opt-r1-b', 'Option B — Ful & Baladi Loaf', [
+            FUL_BOWL,
+            BALADI_1,
+            OIL_OR_TAHINI,
+          ]),
+          makeOption('opt-r1-c', 'Option C — Gebna Areesh & Bread', [
+            GEBNA_AREESH_60,
+            BALADI_1,
+          ]),
+          makeOption('opt-r1-d', 'Option D — Boiled Potatoes with Eggs or Ful', [
+            BOILED_POTATOES_2,
+            {
+              name: 'Eggs (2 whole) or ful bowl',
+              portion: 'Pick 1 protein serving',
+              calories: 145,
+              protein: 12,
+              carbs: 1,
+              fats: 10,
+              icon: 'egg',
+            },
+          ]),
+          makeOption('opt-r1-e', 'Option E — Custom Breakfast', [CUSTOM_PLACEHOLDER_ITEM], true),
+        ],
+      }),
+      makeMeal({
+        id: 'm-rest-2',
+        name: 'Meal 2 — Midday',
+        scheduledTime: '~3–4h after breakfast',
+        order: 2,
+        notes: 'Flexible midday meal adjusted to hunger.',
+        options: [
+          makeOption('opt-r2-a', 'Option A — Ful Sandwich', [BALADI_1, FUL_BOWL]),
+          makeOption('opt-r2-b', 'Option B — Gebna Areesh Sandwich', [BALADI_1, GEBNA_AREESH_60]),
+          makeOption('opt-r2-c', 'Option C — 2 Whole Eggs & Bread', [
+            EGGS_2,
+            COOKING_FAT_NORMAL,
+            BALADI_1,
+          ]),
+          makeOption('opt-r2-d', 'Option D — Boiled Potatoes & Available Food', [
+            BOILED_POTATOES_2,
+            {
+              name: 'Available protein/side food',
+              portion: 'Eggs, ful, or gebna areesh',
+              calories: 145,
+              protein: 12,
+              carbs: 1,
+              fats: 10,
+              icon: 'egg',
+            },
+          ]),
+          makeOption('opt-r2-e', 'Option E — Custom Meal', [CUSTOM_PLACEHOLDER_ITEM], true),
+        ],
+      }),
+      makeMeal({
+        id: 'm-rest-3',
+        name: 'Meal 3 — Family Lunch',
+        scheduledTime: 'Family meal time',
+        order: 3,
+        notes:
+          'Eat available family lunch. Keep rice, bread, or potatoes available. Never measure fried potatoes in tablespoons (fist-sized reference).',
+        options: buildFamilyLunchOptions('opt-r3'),
+      }),
+      makeMeal({
+        id: 'm-rest-4',
+        name: 'Meal 4 — Evening Meal',
+        scheduledTime: '~3–4h after lunch',
+        order: 4,
+        notes: 'Do not skip meals to compensate for earlier eating.',
+        options: [
+          makeOption('opt-r4-a', 'Option A — Eggs & Bread', [
+            EGGS_2,
+            COOKING_FAT_NORMAL,
+            BALADI_HALF_TO_ONE,
+          ]),
+          makeOption('opt-r4-b', 'Option B — Ful & Bread', [
+            FUL_BOWL,
+            BALADI_HALF_TO_ONE,
+            OIL_OR_TAHINI,
+          ]),
+          makeOption('opt-r4-c', 'Option C — Gebna Areesh & Bread', [
+            GEBNA_AREESH_60,
+            BALADI_HALF_TO_ONE,
+          ]),
+          makeOption('opt-r4-d', 'Option D — Boiled Potatoes & Milk', [
+            BOILED_POTATOES_2,
+            MILK_250,
+            {
+              name: 'Other food (if still hungry)',
+              portion: 'Optional extra',
+              calories: 0,
+              protein: 0,
+              carbs: 0,
+              fats: 0,
+              icon: 'bread',
+            },
+          ]),
+          makeOption('opt-r4-e', 'Option E — Leftover Family Food', [
+            {
+              name: 'Leftover family food',
+              portion: 'Log actual food and amount',
+              calories: 400,
+              protein: 28,
+              carbs: 40,
+              fats: 14,
+              icon: 'bowl',
+            },
+          ]),
+          makeOption('opt-r4-f', 'Option F — Custom Meal', [CUSTOM_PLACEHOLDER_ITEM], true),
+        ],
+      }),
+      makeMeal({
+        id: 'm-rest-5',
+        name: 'Meal 5 — Optional Snack',
+        scheduledTime: 'Optional when hungry',
+        order: 5,
+        notes: 'Optional recovery snack when hungry.',
+        options: [
+          makeOption('opt-r5-a', 'Option A — Milk', [MILK_250]),
+          makeOption('opt-r5-b', 'Option B — Seasonal Fruit', [SEASONAL_FRUIT]),
+          makeOption('opt-r5-c', 'Option C — Bread with Cheese', [BALADI_HALF, GEBNA_AREESH_60]),
+          makeOption('opt-r5-d', 'Option D — Small Bakery Cheese Sandwich', [
+            BAKERY_CHEESE_SANDWICH,
+          ]),
+          makeOption('opt-r5-e', 'Option E — Custom Snack', [CUSTOM_PLACEHOLDER_ITEM], true),
+        ],
+      }),
     ],
   },
 ];
