@@ -75,18 +75,36 @@ jobs:
           echo "Checking bundled Android WebView images:"
           ls -lh android/app/src/main/assets/public/*.jpg android/app/src/main/assets/public/*.png
 
-      - name: Generate Android Launcher Icons from public/pwa-512x512.png
+      - name: Generate Android Launcher Icons & Splash Screens from public/pwa-512x512.png
         run: |
           python3 -m pip install --quiet pillow
           python3 - <<'PY'
-          import os, xml.etree.ElementTree as ET
+          import os, glob
           from PIL import Image, ImageDraw
 
           src_path = "public/pwa-512x512.png"
           res_dir = "android/app/src/main/res"
-          img = Image.open(src_path).convert("RGBA")
+          if not os.path.exists(src_path):
+              raise FileNotFoundError(f"Missing icon source: {src_path}")
 
-          # Square & round launcher icons per density
+          # Convert through RGB first so indexed/palette PNGs always render cleanly
+          img = Image.open(src_path).convert("RGBA")
+          bg_rgb = (11, 11, 14, 255)
+          flat = Image.new("RGBA", img.size, bg_rgb)
+          flat.alpha_composite(img)
+          img = flat
+
+          # 1. Remove ALL default Capacitor launcher XMLs/vectors/webps so only our PNGs are ever used
+          for pattern in (
+              os.path.join(res_dir, "drawable*", "ic_launcher*.*"),
+              os.path.join(res_dir, "mipmap-anydpi*", "ic_launcher*.*"),
+              os.path.join(res_dir, "mipmap-*", "ic_launcher*.webp"),
+          ):
+              for path in glob.glob(pattern):
+                  os.remove(path)
+                  print(f"Removed default: {path}")
+
+          # 2. Generate square, round, and adaptive foreground PNGs for every density
           launcher_sizes = {
               "mipmap-mdpi": (48, 108),
               "mipmap-hdpi": (72, 162),
@@ -99,11 +117,11 @@ jobs:
               out_dir = os.path.join(res_dir, folder)
               os.makedirs(out_dir, exist_ok=True)
 
-              # Legacy square icon
+              # Full-bleed square icon
               sq = img.resize((legacy_sz, legacy_sz), Image.Resampling.LANCZOS)
-              sq.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
+              sq.convert("RGB").save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
 
-              # Round icon (masked circle)
+              # Round icon (circle masked)
               mask = Image.new("L", (legacy_sz, legacy_sz), 0)
               draw = ImageDraw.Draw(mask)
               draw.ellipse((0, 0, legacy_sz - 1, legacy_sz - 1), fill=255)
@@ -111,39 +129,71 @@ jobs:
               rnd.paste(sq, (0, 0), mask)
               rnd.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
 
-              # Adaptive icon foreground (scaled slightly inside safe zone with obsidian padding)
-              fg = Image.new("RGBA", (fg_sz, fg_sz), (11, 11, 14, 255))
-              inner = int(fg_sz * 0.72)
+              # Adaptive icon foreground (76% inside safe zone on solid obsidian #0b0b0e)
+              fg = Image.new("RGBA", (fg_sz, fg_sz), bg_rgb)
+              inner = int(fg_sz * 0.76)
               offset = (fg_sz - inner) // 2
               fg_art = img.resize((inner, inner), Image.Resampling.LANCZOS)
-              fg.paste(fg_art, (offset, offset), fg_art)
-              fg.save(os.path.join(out_dir, "ic_launcher_foreground.png"), "PNG")
+              fg.paste(fg_art, (offset, offset))
+              fg.convert("RGB").save(os.path.join(out_dir, "ic_launcher_foreground.png"), "PNG")
 
-          # Set adaptive icon background color to app obsidian #0b0b0e
+          # 3. Set solid obsidian background color
           values_dir = os.path.join(res_dir, "values")
           os.makedirs(values_dir, exist_ok=True)
-          bg_xml = os.path.join(values_dir, "ic_launcher_background.xml")
-          with open(bg_xml, "w", encoding="utf-8") as f:
-              f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0b0b0e</color>\n</resources>\n')
+          with open(os.path.join(values_dir, "ic_launcher_background.xml"), "w", encoding="utf-8") as f:
+              f.write(
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<resources>\n'
+                  '    <color name="ic_launcher_background">#0b0b0e</color>\n'
+                  '</resources>\n'
+              )
 
-          # Remove default vector foreground if Capacitor generated one so PNG foreground is always used
-          drawable_dir = os.path.join(res_dir, "drawable-v24")
-          vec_fg = os.path.join(drawable_dir, "ic_launcher_foreground.xml")
-          if os.path.exists(vec_fg):
-              os.remove(vec_fg)
-          drawable_base = os.path.join(res_dir, "drawable")
-          vec_fg_base = os.path.join(drawable_base, "ic_launcher_foreground.xml")
-          if os.path.exists(vec_fg_base):
-              os.remove(vec_fg_base)
+          # 4. Write explicit adaptive icon XMLs (Android 8+ API 26+) pointing to our PNG foreground
+          anydpi_dir = os.path.join(res_dir, "mipmap-anydpi-v26")
+          os.makedirs(anydpi_dir, exist_ok=True)
+          adaptive_xml = (
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+              '    <background android:drawable="@color/ic_launcher_background" />\n'
+              '    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n'
+              '</adaptive-icon>\n'
+          )
+          for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+              with open(os.path.join(anydpi_dir, name), "w", encoding="utf-8") as f:
+                  f.write(adaptive_xml)
 
-          print("Generated Android launcher icons successfully.")
+          # 5. Replace ALL default Capacitor splash.png images with our centered logo on #0b0b0e
+          splash_paths = glob.glob(os.path.join(res_dir, "drawable*", "splash.png"))
+          for sp in splash_paths:
+              with Image.open(sp) as old:
+                  w, h = old.size
+              canvas = Image.new("RGB", (w, h), (11, 11, 14))
+              side = max(1, int(min(w, h) * 0.55))
+              art = img.resize((side, side), Image.Resampling.LANCZOS).convert("RGB")
+              canvas.paste(art, ((w - side) // 2, (h - side) // 2))
+              canvas.save(sp, "PNG")
+
+          # Sanity check xxxhdpi launcher & foreground icons are NOT Capacitor's white-grid default
+          for icon_name in ("ic_launcher.png", "ic_launcher_foreground.png"):
+              check_path = os.path.join(res_dir, "mipmap-xxxhdpi", icon_name)
+              with Image.open(check_path) as chk:
+                  corner = chk.getpixel((2, 2))
+                  center = chk.getpixel((chk.width // 2, chk.height // 2))
+                  print(f"xxxhdpi {icon_name}:", chk.size, chk.mode, "corner:", corner, "center:", center)
+                  if all(c > 230 for c in corner[:3]):
+                      raise RuntimeError(f"Icon {check_path} still has a white background (corner={corner})!")
+          print(f"Generated launcher icons and replaced {len(splash_paths)} splash screens successfully.")
           PY
+          echo "Launcher & splash resources after generation:"
+          find android/app/src/main/res -iname "*launcher*" -o -iname "*splash*" | sort
 
       - name: Build Android Debug APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+          echo "Verifying APK contains generated launcher icons:"
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E "ic_launcher|splash" || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

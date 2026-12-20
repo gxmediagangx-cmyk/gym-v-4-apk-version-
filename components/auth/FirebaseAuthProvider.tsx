@@ -30,6 +30,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import {
+  firebaseConfig,
   getFirebaseAuth,
   getGoogleProvider,
   isCapacitorNative,
@@ -89,12 +90,17 @@ function formatFriendlyAuthError(err: unknown, isWebView: boolean): string {
     code === 'auth/unauthorized-domain' ||
     code === 'auth/operation-not-supported-in-this-environment' ||
     code === 'auth/web-storage-unsupported' ||
+    code === 'auth/missing-or-invalid-nonce' ||
+    /missing initial state|session storage/i.test(message) ||
     (isWebView && code.includes('internal-error'))
   ) {
-    return 'Google sign-in popup is blocked inside Android APK WebView. Sign in with Email & Password below (use "Forgot password?" on your Gmail address once to set a password for the exact same account).';
+    return 'Google Sign-In cannot complete inside Android APK WebView (it clears popup session storage). Open the web version in Chrome once, sign in with Google, set a password in Settings → Cloud Sync, then sign in below with Email & Password.';
+  }
+  if (code === 'auth/invalid-action-code' || code === 'auth/expired-action-code') {
+    return 'That reset link expired or was already opened once. Request a new link, or set a password inside Chrome under Settings → Cloud Sync.';
   }
   if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
-    return 'Incorrect email or password. Please check your credentials and try again.';
+    return 'Incorrect email or password. If you signed in with Google in Chrome before, set a password in Settings → Cloud Sync first.';
   }
   if (code === 'auth/email-already-in-use') {
     return 'An account with this email already exists. Switch to Sign In instead.';
@@ -226,7 +232,14 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
       setBusyAction(true);
       setAuthError(null);
       try {
-        await sendPasswordResetEmail(auth, email.trim());
+        const continueUrl = firebaseConfig.authDomain
+          ? `https://${firebaseConfig.authDomain}`
+          : undefined;
+        await sendPasswordResetEmail(
+          auth,
+          email.trim(),
+          continueUrl ? { url: continueUrl, handleCodeInApp: false } : undefined
+        );
         return true;
       } catch (err) {
         setAuthError(formatFriendlyAuthError(err, isNativeOrWebView));
@@ -547,7 +560,7 @@ const AuthModal: React.FC<AuthModalProps> = ({
                 <div className="flex items-start gap-2 rounded-xl bg-amber-500/10 border border-amber-500/25 p-2.5 text-[11px] text-amber-200/95 leading-relaxed">
                   <Smartphone className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                   <span>
-                    <strong>Android APK Login:</strong> Use <strong>Email &amp; Password</strong> below (Google blocks OAuth popups inside Android WebViews). If you already used Google in Chrome, tap <strong>Forgot password?</strong> with your Gmail once to share the exact same account.
+                    <strong>Android APK Login:</strong> Android WebView cannot run Google Sign-In popups (causes &ldquo;missing initial state&rdquo;). Open your app in <strong>Chrome</strong> once, tap <strong>Continue with Google</strong>, set a password in <strong>Settings → Cloud Sync</strong>, then sign in below with that email &amp; password.
                   </span>
                 </div>
               ) : (
@@ -668,15 +681,9 @@ const AuthModal: React.FC<AuthModalProps> = ({
               </form>
 
               {isNativeOrWebView && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void onGoogle()}
-                  className="w-full flex items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-200 py-2 px-3 text-[11px] font-semibold transition cursor-pointer disabled:opacity-50"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Try Google Sign-In (Browser / Supported WebViews)</span>
-                </button>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 px-3 py-2 text-[11px] text-zinc-400 leading-relaxed">
+                  Once signed in with Email &amp; Password here, your phone stays signed in permanently and syncs automatically—even after closing the app.
+                </div>
               )}
 
               {mode === 'signin' && (
