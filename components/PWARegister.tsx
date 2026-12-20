@@ -2,12 +2,13 @@
 
 import { useEffect } from 'react';
 import { isCapacitorNative } from '@/lib/firebase';
+import { withBasePath } from '@/lib/asset-path';
 
-const WARM_CACHE_NAME = 'osama-gym-cache-v10';
+const WARM_CACHE_NAME = 'osama-gym-cache-v11';
 
 function collectSameOriginRuntimeUrls(): string[] {
   if (typeof document === 'undefined' || typeof window === 'undefined') return [];
-  const urls = new Set<string>(['/']);
+  const urls = new Set<string>([withBasePath('/')]);
 
   const tryAddUrl = (raw: string | null) => {
     if (!raw) return;
@@ -90,8 +91,11 @@ export function PWARegister() {
 
     let activeRegistration: ServiceWorkerRegistration | undefined;
 
+    const swUrl = withBasePath('/sw.js');
+    const swScope = withBasePath('/');
+
     navigator.serviceWorker
-      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+      .register(swUrl, { scope: swScope, updateViaCache: 'none' })
       .then((registration) => {
         activeRegistration = registration;
         if (navigator.onLine) {

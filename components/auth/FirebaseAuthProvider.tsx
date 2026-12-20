@@ -4,12 +4,14 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import {
   type User,
   EmailAuthProvider,
+  GoogleAuthProvider,
   createUserWithEmailAndPassword,
   linkWithCredential,
   onAuthStateChanged,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   sendPasswordResetEmail,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -82,8 +84,15 @@ function formatFriendlyAuthError(err: unknown, isWebView: boolean): string {
       : '';
   const message = err instanceof Error ? err.message : String(err);
 
-  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-    return 'Google sign-in popup was closed before completing.';
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    /cancel|dismiss|12501|no credential/i.test(message)
+  ) {
+    return 'Google sign-in was cancelled before completing.';
+  }
+  if (/default_web_client_id|developer_error|sha-?1|\b10\b:|google-services|unregistered/i.test(message)) {
+    return 'Native Google Sign-In needs google-services.json and your permanent keystore SHA-1 registered in Firebase Console once. Check the GitHub Actions setup guide, or sign in with Email & Password below.';
   }
   if (
     code === 'auth/popup-blocked' ||
@@ -94,7 +103,7 @@ function formatFriendlyAuthError(err: unknown, isWebView: boolean): string {
     /missing initial state|session storage/i.test(message) ||
     (isWebView && code.includes('internal-error'))
   ) {
-    return 'Google Sign-In cannot complete inside Android APK WebView (it clears popup session storage). Open the web version in Chrome once, sign in with Google, set a password in Settings → Cloud Sync, then sign in below with Email & Password.';
+    return 'Google Sign-In cannot use web popups inside this embedded browser. Open the app in Chrome or install the latest APK build, or sign in below with Email & Password.';
   }
   if (code === 'auth/invalid-action-code' || code === 'auth/expired-action-code') {
     return 'That reset link expired or was already opened once. Request a new link, or set a password inside Chrome under Settings → Cloud Sync.';
@@ -152,6 +161,8 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
     setAuthError(null);
   }, []);
 
+  const isNativeApp = typeof window !== 'undefined' ? isCapacitorNative() : false;
+
   const signInWithGoogle = useCallback(async () => {
     const auth = getFirebaseAuth();
     const provider = getGoogleProvider();
@@ -162,7 +173,20 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
     setBusyAction(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, provider);
+      if (isCapacitorNative()) {
+        const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+        const result = await FirebaseAuthentication.signInWithGoogle({
+          skipNativeAuth: true,
+        });
+        const idToken = result.credential?.idToken;
+        if (!idToken) {
+          throw new Error('Native Google Sign-In did not return an ID token.');
+        }
+        const credential = GoogleAuthProvider.credential(idToken);
+        await signInWithCredential(auth, credential);
+      } else {
+        await signInWithPopup(auth, provider);
+      }
       setShowAuthModal(false);
       return true;
     } catch (err) {
@@ -411,6 +435,14 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
   const logOut = useCallback(async () => {
     const auth = getFirebaseAuth();
     if (!auth) return;
+    if (isCapacitorNative()) {
+      try {
+        const { FirebaseAuthentication } = await import('@capacitor-firebase/authentication');
+        await FirebaseAuthentication.signOut();
+      } catch {
+        // Ignore native sign-out errors and still clear JS SDK session
+      }
+    }
     await signOut(auth);
   }, []);
 
@@ -472,6 +504,7 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
         open={showAuthModal}
         busy={busyAction}
         error={authError}
+        isNativeApp={isNativeApp}
         isNativeOrWebView={isNativeOrWebView}
         onClose={closeAuthModal}
         onGoogle={signInWithGoogle}
@@ -487,6 +520,7 @@ interface AuthModalProps {
   open: boolean;
   busy: boolean;
   error: string | null;
+  isNativeApp: boolean;
   isNativeOrWebView: boolean;
   onClose: () => void;
   onGoogle: () => Promise<boolean>;
@@ -499,6 +533,7 @@ const AuthModal: React.FC<AuthModalProps> = ({
   open,
   busy,
   error,
+  isNativeApp,
   isNativeOrWebView,
   onClose,
   onGoogle,
@@ -556,16 +591,16 @@ const AuthModal: React.FC<AuthModalProps> = ({
             </div>
 
             <div className="mt-4 space-y-3.5">
-              {isNativeOrWebView ? (
+              {isNativeOrWebView && !isNativeApp ? (
                 <div className="flex items-start gap-2 rounded-xl bg-amber-500/10 border border-amber-500/25 p-2.5 text-[11px] text-amber-200/95 leading-relaxed">
                   <Smartphone className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                   <span>
-                    <strong>Android APK Login:</strong> Android WebView cannot run Google Sign-In popups (causes &ldquo;missing initial state&rdquo;). Open your app in <strong>Chrome</strong> once, tap <strong>Continue with Google</strong>, set a password in <strong>Settings → Cloud Sync</strong>, then sign in below with that email &amp; password.
+                    <strong>Embedded Browser Detected:</strong> Google popups are blocked here. Open this page in <strong>Chrome</strong> or use the installed Android app for one-tap Google Sign-In, or sign in below with Email &amp; Password.
                   </span>
                 </div>
               ) : (
                 <>
-                  {/* Google Sign-In (Primary in Web Browsers) */}
+                  {/* Google Sign-In (Primary on Web & Native Android APK) */}
                   <button
                     type="button"
                     disabled={busy}

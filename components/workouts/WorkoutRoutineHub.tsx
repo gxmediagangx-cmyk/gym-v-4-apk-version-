@@ -9,6 +9,7 @@ import {
   WeeklyScheduleSlot,
   WeeklyScheduleColor,
 } from '@/lib/types';
+import { withBasePath } from '@/lib/asset-path';
 import {
   Dumbbell,
   Play,
@@ -391,7 +392,7 @@ export const WorkoutRoutineHub: React.FC<WorkoutRoutineHubProps> = ({
         <div className="relative aspect-[16/8] sm:aspect-[16/7] w-full overflow-hidden">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src="/app-cover.jpg"
+            src={withBasePath('/app-cover.jpg')}
             alt="Osama The Best Cover"
             className="h-full w-full object-cover object-top transition duration-700 group-hover:scale-105"
             referrerPolicy="no-referrer"

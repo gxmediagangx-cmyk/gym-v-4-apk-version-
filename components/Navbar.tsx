@@ -8,6 +8,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { AppThemeId } from '@/lib/types';
 import { APP_THEMES } from '@/lib/themes';
 import { soundManager } from '@/lib/sound';
+import { withBasePath } from '@/lib/asset-path';
 import type { CloudSyncState } from '@/lib/firebase-sync-helpers';
 
 interface NavbarProps {
@@ -64,7 +65,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full overflow-hidden bg-[#16161c] border border-[#d4b26f]/40 shadow-sm">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src="/app-avatar.jpg"
+              src={withBasePath('/app-avatar.jpg')}
               alt="Osama The Best"
               className="h-full w-full object-cover object-top"
               referrerPolicy="no-referrer"

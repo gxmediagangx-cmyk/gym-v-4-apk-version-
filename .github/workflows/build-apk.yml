@@ -7,9 +7,12 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-android-apk:
-    name: Build Standalone Debug APK
+    name: Build Standalone APK
     runs-on: ubuntu-latest
 
     steps:
@@ -74,6 +77,85 @@ jobs:
           npx cap sync android
           echo "Checking bundled Android WebView images:"
           ls -lh android/app/src/main/assets/public/*.jpg android/app/src/main/assets/public/*.png
+
+      - name: Enable Native Google Sign-In & optional google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          python3 - <<'PY'
+          import re
+          path = "android/variables.gradle"
+          with open(path, "r", encoding="utf-8") as f:
+              txt = f.read()
+          if "rgcfaIncludeGoogle" not in txt:
+              txt = re.sub(r'(ext\s*\{)', r'\1\n    rgcfaIncludeGoogle = true', txt, count=1)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(txt)
+              print("Enabled rgcfaIncludeGoogle = true in android/variables.gradle")
+          else:
+              print("rgcfaIncludeGoogle already configured.")
+          PY
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "Wrote android/app/google-services.json from GitHub Secret."
+          else
+            echo "::warning::GOOGLE_SERVICES_JSON secret is not set yet. Native Google Sign-In inside the APK will stay inactive until you add it."
+          fi
+
+      - name: Configure auto-versioning & permanent APK signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          python3 - <<'PY'
+          import base64, os, re
+
+          gradle_path = "android/app/build.gradle"
+          with open(gradle_path, "r", encoding="utf-8") as f:
+              txt = f.read()
+
+          run_num = os.environ.get("RUN_NUMBER", "1")
+          txt = re.sub(r'versionCode\s+\d+', f'versionCode {run_num}', txt, count=1)
+          txt = re.sub(r'versionName\s+"[^"]*"', f'versionName "1.0.{run_num}"', txt, count=1)
+
+          ks_b64 = os.environ.get("ANDROID_KEYSTORE_BASE64", "").strip()
+          ks_pass = os.environ.get("ANDROID_KEYSTORE_PASSWORD", "").strip()
+          key_alias = os.environ.get("ANDROID_KEY_ALIAS", "osama-key").strip() or "osama-key"
+          key_pass = os.environ.get("ANDROID_KEY_PASSWORD", "").strip() or ks_pass
+
+          if ks_b64 and ks_pass:
+              ks_out = "android/app/osama-signing.jks"
+              with open(ks_out, "wb") as kf:
+                  kf.write(base64.b64decode(ks_b64))
+              signing_block = """
+              signingConfigs {
+                  permanent {
+                      storeFile file("osama-signing.jks")
+                      storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                      keyAlias(System.getenv("ANDROID_KEY_ALIAS") ?: "osama-key")
+                      keyPassword(System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD"))
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.permanent
+                  }
+              """
+              txt = re.sub(r'\bbuildTypes\s*\{', signing_block, txt, count=1)
+              print(f"Configured permanent keystore signing (alias={key_alias}, versionCode={run_num}).")
+          else:
+              print(f"::warning::ANDROID_KEYSTORE_BASE64 not set yet — using temporary debug keystore (versionCode={run_num}).")
+
+          with open(gradle_path, "w", encoding="utf-8") as f:
+              f.write(txt)
+          PY
+          if [ -f "android/app/osama-signing.jks" ]; then
+            echo "Permanent signing certificate fingerprints (register SHA-1 in Firebase Console):"
+            keytool -list -v -keystore android/app/osama-signing.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "${ANDROID_KEY_ALIAS:-osama-key}" | grep -E "SHA1:|SHA256:" || true
+          fi
 
       - name: Generate Android Launcher Icons & Splash Screens from public/pwa-512x512.png
         run: |
@@ -187,17 +269,39 @@ jobs:
           echo "Launcher & splash resources after generation:"
           find android/app/src/main/res -iname "*launcher*" -o -iname "*splash*" | sort
 
-      - name: Build Android Debug APK
+      - name: Build Android APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../osama-the-best.apk
           echo "Verifying APK contains generated launcher icons:"
           unzip -l app/build/outputs/apk/debug/app-debug.apk | grep -E "ic_launcher|splash" || true
+          echo "APK signature SHA-1:"
+          APKSIGNER="$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs ../osama-the-best.apk | grep -E "SHA-1|SHA-256" || true
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: osama-the-best-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: osama-the-best.apk
           retention-days: 30
+
+      - name: Update permanent latest-release APK download link
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: Osama the best — Latest APK (Build #${{ github.run_number }})
+          make_latest: true
+          files: osama-the-best.apk
+          body: |
+            Always-fresh Android APK download:
+            - **Direct download (bookmark this link forever):** https://github.com/${{ github.repository }}/releases/latest/download/osama-the-best.apk
+            - Built from commit `${{ github.sha }}` (version `1.0.${{ github.run_number }}`, versionCode `${{ github.run_number }}`)

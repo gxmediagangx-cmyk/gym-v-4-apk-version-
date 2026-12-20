@@ -1,7 +1,13 @@
 'use client';
 
 import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  type Auth,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -70,7 +76,17 @@ export function getFirebaseAuth(): Auth | null {
   if (cachedAuth) return cachedAuth;
   const app = getFirebaseApp();
   if (!app) return null;
-  cachedAuth = getAuth(app);
+  if (isCapacitorNative()) {
+    try {
+      cachedAuth = initializeAuth(app, {
+        persistence: indexedDBLocalPersistence,
+      });
+    } catch {
+      cachedAuth = getAuth(app);
+    }
+  } else {
+    cachedAuth = getAuth(app);
+  }
   return cachedAuth;
 }
 

@@ -1,17 +1,21 @@
 // Osama the best - Production Offline-First Service Worker
-const CACHE_NAME = 'osama-gym-cache-v10';
+const CACHE_NAME = 'osama-gym-cache-v11';
+
+const BASE_PATH = new URL(self.registration.scope).pathname.replace(/\/+$/, '');
+const APP_ROOT = `${BASE_PATH}/`;
+const appUrl = (p) => `${BASE_PATH}${p.startsWith('/') ? p : `/${p}`}`;
 
 const PRECACHE_ASSETS = [
-  '/',
-  '/manifest.webmanifest',
-  '/favicon.ico',
-  '/icon.svg',
-  '/apple-touch-icon.png',
-  '/pwa-192x192.png',
-  '/pwa-512x512.png',
-  '/pwa-maskable-512x512.png',
-  '/app-avatar.jpg',
-  '/app-cover.jpg',
+  APP_ROOT,
+  appUrl('/manifest.webmanifest'),
+  appUrl('/favicon.ico'),
+  appUrl('/icon.svg'),
+  appUrl('/apple-touch-icon.png'),
+  appUrl('/pwa-192x192.png'),
+  appUrl('/pwa-512x512.png'),
+  appUrl('/pwa-maskable-512x512.png'),
+  appUrl('/app-avatar.jpg'),
+  appUrl('/app-cover.jpg'),
 ];
 
 async function fetchWithTimeout(request, timeoutMs = 2500) {
@@ -48,7 +52,7 @@ async function warmUrlsIntoCache(urls) {
 
 function extractNextStaticAssetUrls(htmlText) {
   if (typeof htmlText !== 'string' || !htmlText) return [];
-  const matches = htmlText.match(/\/_next\/static\/[^"'\s<>\\)]+/g) || [];
+  const matches = htmlText.match(/(?:\/[a-zA-Z0-9._-]+)*\/_next\/static\/[^"'\s<>\\)]+/g) || [];
   return Array.from(new Set(matches));
 }
 
@@ -125,8 +129,8 @@ self.addEventListener('fetch', (event) => {
             const textClone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
               cache.put(event.request, responseClone);
-              if (url.pathname === '/') {
-                cache.put('/', rootClone);
+              if (url.pathname === APP_ROOT || url.pathname === BASE_PATH) {
+                cache.put(APP_ROOT, rootClone);
               }
             });
             textClone
@@ -141,7 +145,7 @@ self.addEventListener('fetch', (event) => {
             ignoreSearch: true,
           });
           if (cachedPage) return cachedPage;
-          const rootFallback = await caches.match('/', { ignoreSearch: true });
+          const rootFallback = await caches.match(APP_ROOT, { ignoreSearch: true });
           if (rootFallback) return rootFallback;
           return new Response(
             '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Osama The Best - Offline</title></head><body style="background:#0b0b0e;color:#ededf0;font-family:sans-serif;padding:24px;text-align:center;"><h2 style="color:#eed891;">App Loading Offline</h2><p style="color:#a1a1aa;font-size:14px;">Please open the app while online once to complete offline caching.</p><button onclick="window.location.reload()" style="background:#d4b26f;color:#000;border:none;padding:10px 20px;border-radius:10px;font-weight:bold;margin-top:12px;">Reload</button></body></html>',
@@ -155,7 +159,7 @@ self.addEventListener('fetch', (event) => {
   // 2. Next.js static assets (_next/static/ JS & CSS):
   //    On production/mobile PWA: Cache-first + background SWR for instant offline boot.
   //    On local dev host: fast network-with-timeout fallback to cache (ignoreSearch for ?v= query strings).
-  if (url.pathname.startsWith('/_next/static/')) {
+  if (url.pathname.includes('/_next/static/')) {
     if (isLocalDevHost) {
       event.respondWith(
         fetchWithTimeout(event.request, 2000)

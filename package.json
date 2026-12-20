@@ -13,6 +13,7 @@
     "test": "node --experimental-strip-types --test lib/firebase-sync.test.ts firestore.rules.test.ts"
   },
   "dependencies": {
+    "@capacitor-firebase/authentication": "^9.0.0",
     "@capacitor/android": "^9.1.1",
     "@capacitor/cli": "^9.1.1",
     "@capacitor/core": "^9.1.1",
