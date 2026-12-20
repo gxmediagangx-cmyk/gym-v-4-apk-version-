@@ -1,5 +1,5 @@
 // Osama the best - Production Offline-First Service Worker
-const CACHE_NAME = 'osama-gym-cache-v9';
+const CACHE_NAME = 'osama-gym-cache-v10';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -117,7 +117,7 @@ self.addEventListener('fetch', (event) => {
   // 1. Navigation requests (HTML pages): Timeout-guarded Network-first with offline shell fallback
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetchWithTimeout(event.request, 2500)
+      fetchWithTimeout(event.request, 4000)
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             const responseClone = networkResponse.clone();

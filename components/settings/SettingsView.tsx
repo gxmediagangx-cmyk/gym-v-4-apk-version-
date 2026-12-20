@@ -30,6 +30,9 @@ import {
   LogOut,
   RotateCcw,
   Mail,
+  KeyRound,
+  Eye,
+  EyeOff,
   X,
 } from 'lucide-react';
 import { soundManager } from '@/lib/sound';
@@ -74,13 +77,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSyncNow,
   onRestoreFromCloud,
 }) => {
-  const { user, openAuthModal, logOut } = useFirebaseAuth();
+  const {
+    user,
+    hasPasswordProvider,
+    hasGoogleProvider,
+    openAuthModal,
+    logOut,
+    linkPasswordToCurrentUser,
+    changePasswordForCurrentUser,
+    sendPasswordReset,
+  } = useFirebaseAuth();
   const isOnline = useOnlineStatus();
   const [formData, setFormData] = useState<AppSettings>(settings);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [cloudActionMsg, setCloudActionMsg] = useState<string | null>(null);
   const [isCloudActionBusy, setIsCloudActionBusy] = useState(false);
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [showPasswordText, setShowPasswordText] = useState(false);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwFeedback, setPwFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [isPersisted, setIsPersisted] = useState<boolean | null>(null);
   const [settingsVibeFilter, setSettingsVibeFilter] = useState<'all' | 'cyber' | 'tactical' | 'royale'>('all');
   const [pendingBackupImport, setPendingBackupImport] = useState<{
@@ -117,6 +136,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       soundManager.playOverloadLevelUp();
     } else {
       soundManager.playClickPop();
+    }
+  };
+
+  const handlePasswordSubmit = async () => {
+    setPwFeedback(null);
+    if (newPw.length < 6) {
+      setPwFeedback({ ok: false, text: 'Password must be at least 6 characters.' });
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setPwFeedback({ ok: false, text: 'Passwords do not match.' });
+      return;
+    }
+
+    setPwBusy(true);
+    try {
+      const res = hasPasswordProvider
+        ? await changePasswordForCurrentUser(currentPw, newPw)
+        : await linkPasswordToCurrentUser(newPw);
+      setPwFeedback({ ok: res.ok, text: res.message });
+      if (res.ok) {
+        soundManager.playOverloadLevelUp();
+        setCurrentPw('');
+        setNewPw('');
+        setConfirmPw('');
+        setShowPasswordForm(false);
+      } else {
+        soundManager.playClickPop();
+      }
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const handleSendPasswordReset = async () => {
+    if (!user?.email) return;
+    setPwBusy(true);
+    setPwFeedback(null);
+    try {
+      const ok = await sendPasswordReset(user.email);
+      setPwFeedback(
+        ok
+          ? {
+              ok: true,
+              text: `Reset link sent to ${user.email}. Open it once to set your password.`,
+            }
+          : {
+              ok: false,
+              text: 'Could not send reset email right now. Check your connection or try again.',
+            }
+      );
+      soundManager.playClickPop();
+    } finally {
+      setPwBusy(false);
     }
   };
 
@@ -401,7 +474,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
               <span className="shrink-0 rounded-lg bg-white/[0.06] px-2 py-0.5 text-[10px] font-semibold text-zinc-300">
-                {user.providerData?.some((p) => p.providerId === 'google.com')
+                {hasGoogleProvider && hasPasswordProvider
+                  ? 'Google + Password'
+                  : hasGoogleProvider
                   ? 'Google'
                   : 'Email'}
               </span>
@@ -469,6 +544,132 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {cloudActionMsg && (
               <div className="text-[11px] font-semibold text-[#eed891] text-center">
                 {cloudActionMsg}
+              </div>
+            )}
+
+            {/* Account Password for Signing In on Other Phones */}
+            {user.email && (
+              <div className="rounded-xl border border-white/[0.08] bg-zinc-950/80 p-3 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${
+                        hasPasswordProvider
+                          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                          : 'bg-[#d4b26f]/15 border-[#d4b26f]/30 text-[#d4b26f]'
+                      }`}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-black uppercase tracking-wider text-white">
+                        {hasPasswordProvider
+                          ? 'Password Login Ready'
+                          : 'Set Password for Other Phones'}
+                      </div>
+                      <p className="text-[10px] text-zinc-400 leading-snug mt-0.5">
+                        {hasPasswordProvider
+                          ? 'Sign in anywhere by typing your email + password (no Google login needed on that phone).'
+                          : 'Add a password to this Google account so you can log in on another phone with just email + password.'}
+                      </p>
+                    </div>
+                  </div>
+                  {hasPasswordProvider && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPasswordForm((prev) => !prev);
+                        setPwFeedback(null);
+                      }}
+                      className="shrink-0 rounded-lg border border-white/10 bg-[#181820] px-2 py-1 text-[10px] font-bold text-[#eed891] hover:border-[#d4b26f]/50 transition cursor-pointer"
+                    >
+                      {showPasswordForm ? 'Close' : 'Change'}
+                    </button>
+                  )}
+                </div>
+
+                {(!hasPasswordProvider || showPasswordForm) && (
+                  <div className="space-y-2 pt-1">
+                    {hasPasswordProvider && (
+                      <input
+                        type={showPasswordText ? 'text' : 'password'}
+                        value={currentPw}
+                        onChange={(e) => setCurrentPw(e.target.value)}
+                        placeholder="Current password (if asked)"
+                        autoComplete="current-password"
+                        className="w-full rounded-lg border border-white/10 bg-[#121217] px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-[#d4b26f] focus:outline-none"
+                      />
+                    )}
+                    <div className="relative">
+                      <input
+                        type={showPasswordText ? 'text' : 'password'}
+                        value={newPw}
+                        onChange={(e) => setNewPw(e.target.value)}
+                        placeholder={
+                          hasPasswordProvider
+                            ? 'New password (min 6 characters)'
+                            : 'Create password (min 6 characters)'
+                        }
+                        autoComplete="new-password"
+                        className="w-full rounded-lg border border-white/10 bg-[#121217] pl-3 pr-9 py-2 text-xs text-white placeholder-zinc-500 focus:border-[#d4b26f] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPasswordText((prev) => !prev)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                        aria-label={showPasswordText ? 'Hide password' : 'Show password'}
+                      >
+                        {showPasswordText ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                    <input
+                      type={showPasswordText ? 'text' : 'password'}
+                      value={confirmPw}
+                      onChange={(e) => setConfirmPw(e.target.value)}
+                      placeholder="Confirm password"
+                      autoComplete="new-password"
+                      className="w-full rounded-lg border border-white/10 bg-[#121217] px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-[#d4b26f] focus:outline-none"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={pwBusy || !isOnline}
+                        onClick={() => void handlePasswordSubmit()}
+                        className="flex-1 rounded-lg bg-[#d4b26f] hover:bg-[#e2c487] py-2 px-3 text-[11px] font-black uppercase text-black transition cursor-pointer disabled:opacity-50"
+                      >
+                        {pwBusy
+                          ? 'Saving...'
+                          : hasPasswordProvider
+                          ? 'Update Password'
+                          : 'Save Password'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pwBusy || !isOnline}
+                        onClick={() => void handleSendPasswordReset()}
+                        className="rounded-lg border border-white/10 bg-[#181820] hover:border-white/25 py-2 px-2.5 text-[10px] font-bold text-zinc-300 hover:text-white transition cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        Send Reset Email
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {pwFeedback && (
+                  <div
+                    className={`rounded-lg px-2.5 py-2 text-[11px] font-semibold leading-snug ${
+                      pwFeedback.ok
+                        ? 'bg-emerald-500/10 border border-emerald-500/25 text-emerald-300'
+                        : 'bg-amber-500/10 border border-amber-500/25 text-amber-200'
+                    }`}
+                  >
+                    {pwFeedback.text}
+                  </div>
+                )}
               </div>
             )}
           </>

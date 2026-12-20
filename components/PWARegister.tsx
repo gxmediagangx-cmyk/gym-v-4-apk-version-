@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { isCapacitorNative } from '@/lib/firebase';
 
-const WARM_CACHE_NAME = 'osama-gym-cache-v9';
+const WARM_CACHE_NAME = 'osama-gym-cache-v10';
 
 function collectSameOriginRuntimeUrls(): string[] {
   if (typeof document === 'undefined' || typeof window === 'undefined') return [];
@@ -91,7 +91,7 @@ export function PWARegister() {
     let activeRegistration: ServiceWorkerRegistration | undefined;
 
     navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
       .then((registration) => {
         activeRegistration = registration;
         if (navigator.onLine) {
@@ -131,6 +131,7 @@ export function PWARegister() {
       }
     };
     const handleOnline = () => {
+      activeRegistration?.update().catch(() => {});
       void warmOfflineAssets(activeRegistration);
     };
 

@@ -3,12 +3,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   type User,
+  EmailAuthProvider,
   createUserWithEmailAndPassword,
+  linkWithCredential,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   updateProfile,
 } from 'firebase/auth';
 import { AnimatePresence, motion } from 'motion/react';
@@ -31,11 +36,18 @@ import {
   isEmbeddedWebView,
 } from '@/lib/firebase';
 
+interface PasswordActionResult {
+  ok: boolean;
+  message: string;
+}
+
 interface AuthContextValue {
   user: User | null;
   authReady: boolean;
   authError: string | null;
   isNativeOrWebView: boolean;
+  hasPasswordProvider: boolean;
+  hasGoogleProvider: boolean;
   showAuthModal: boolean;
   openAuthModal: () => void;
   closeAuthModal: () => void;
@@ -44,6 +56,11 @@ interface AuthContextValue {
   signInWithEmail: (email: string, password: string) => Promise<boolean>;
   signUpWithEmail: (email: string, password: string, displayName?: string) => Promise<boolean>;
   sendPasswordReset: (email: string) => Promise<boolean>;
+  linkPasswordToCurrentUser: (newPassword: string) => Promise<PasswordActionResult>;
+  changePasswordForCurrentUser: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<PasswordActionResult>;
   logOut: () => Promise<void>;
 }
 
@@ -103,6 +120,7 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
   const [authError, setAuthError] = useState<string | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [providerVersion, setProviderVersion] = useState(0);
   const isNativeOrWebView = typeof window !== 'undefined' ? isCapacitorNative() || isEmbeddedWebView() : false;
 
   useEffect(() => {
@@ -220,11 +238,178 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
     [isNativeOrWebView]
   );
 
+  const linkPasswordToCurrentUser = useCallback(
+    async (newPassword: string): Promise<PasswordActionResult> => {
+      const auth = getFirebaseAuth();
+      const activeUser = auth?.currentUser;
+      if (!auth || !activeUser || !activeUser.email) {
+        return {
+          ok: false,
+          message: 'Please sign in first with an account that has an email address.',
+        };
+      }
+      if (newPassword.length < 6) {
+        return {
+          ok: false,
+          message: 'Password must be at least 6 characters.',
+        };
+      }
+
+      const cred = EmailAuthProvider.credential(activeUser.email, newPassword);
+      try {
+        await linkWithCredential(activeUser, cred);
+        await activeUser.reload();
+        setUser(auth.currentUser);
+        setProviderVersion((v) => v + 1);
+        return {
+          ok: true,
+          message: `Password saved! On any other phone, type ${activeUser.email} + this password to stay signed in permanently.`,
+        };
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+
+        if (code === 'auth/provider-already-linked' || code === 'auth/email-already-in-use') {
+          await activeUser.reload().catch(() => undefined);
+          setUser(auth.currentUser);
+          setProviderVersion((v) => v + 1);
+          return {
+            ok: false,
+            message:
+              'A password is already attached to this email. Use Change Password below or tap Send Reset Email.',
+          };
+        }
+
+        if (code === 'auth/requires-recent-login') {
+          const googleProvider = getGoogleProvider();
+          const hasGoogle = activeUser.providerData?.some((p) => p.providerId === 'google.com');
+          if (hasGoogle && googleProvider) {
+            try {
+              await reauthenticateWithPopup(activeUser, googleProvider);
+              await linkWithCredential(activeUser, cred);
+              await activeUser.reload();
+              setUser(auth.currentUser);
+              setProviderVersion((v) => v + 1);
+              return {
+                ok: true,
+                message: `Password saved! On any other phone, type ${activeUser.email} + this password to stay signed in permanently.`,
+              };
+            } catch {
+              return {
+                ok: false,
+                message:
+                  'For security, tap "Send Reset Email Instead" below or sign out & back in with Google once, then save your password.',
+              };
+            }
+          }
+          return {
+            ok: false,
+            message:
+              'Please sign out and sign back in once, or tap "Send Reset Email Instead" below.',
+          };
+        }
+
+        return {
+          ok: false,
+          message: formatFriendlyAuthError(err, isNativeOrWebView),
+        };
+      }
+    },
+    [isNativeOrWebView]
+  );
+
+  const changePasswordForCurrentUser = useCallback(
+    async (currentPassword: string, newPassword: string): Promise<PasswordActionResult> => {
+      const auth = getFirebaseAuth();
+      const activeUser = auth?.currentUser;
+      if (!auth || !activeUser || !activeUser.email) {
+        return {
+          ok: false,
+          message: 'Please sign in first to update your password.',
+        };
+      }
+      if (newPassword.length < 6) {
+        return {
+          ok: false,
+          message: 'New password must be at least 6 characters.',
+        };
+      }
+
+      try {
+        if (currentPassword.trim()) {
+          const currentCred = EmailAuthProvider.credential(activeUser.email, currentPassword);
+          await reauthenticateWithCredential(activeUser, currentCred);
+        }
+        await updatePassword(activeUser, newPassword);
+        return {
+          ok: true,
+          message: `Password updated! Use ${activeUser.email} + your new password on any other phone.`,
+        };
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+
+        if (code === 'auth/requires-recent-login') {
+          const googleProvider = getGoogleProvider();
+          const hasGoogle = activeUser.providerData?.some((p) => p.providerId === 'google.com');
+          if (!currentPassword.trim() && hasGoogle && googleProvider) {
+            try {
+              await reauthenticateWithPopup(activeUser, googleProvider);
+              await updatePassword(activeUser, newPassword);
+              return {
+                ok: true,
+                message: `Password updated! Use ${activeUser.email} + your new password on any other phone.`,
+              };
+            } catch {
+              return {
+                ok: false,
+                message:
+                  'Enter your current password above, or tap "Send Reset Email" to update it safely.',
+              };
+            }
+          }
+          return {
+            ok: false,
+            message:
+              'Enter your current password above, or tap "Send Reset Email" to set a new one.',
+          };
+        }
+
+        if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+          return {
+            ok: false,
+            message: 'Current password did not match. Try again or tap "Send Reset Email".',
+          };
+        }
+
+        return {
+          ok: false,
+          message: formatFriendlyAuthError(err, isNativeOrWebView),
+        };
+      }
+    },
+    [isNativeOrWebView]
+  );
+
   const logOut = useCallback(async () => {
     const auth = getFirebaseAuth();
     if (!auth) return;
     await signOut(auth);
   }, []);
+
+  const hasPasswordProvider = useMemo(() => {
+    void providerVersion;
+    return Boolean(user?.providerData?.some((p) => p.providerId === 'password'));
+  }, [user, providerVersion]);
+
+  const hasGoogleProvider = useMemo(() => {
+    void providerVersion;
+    return Boolean(user?.providerData?.some((p) => p.providerId === 'google.com'));
+  }, [user, providerVersion]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -232,6 +417,8 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
       authReady,
       authError,
       isNativeOrWebView,
+      hasPasswordProvider,
+      hasGoogleProvider,
       showAuthModal,
       openAuthModal,
       closeAuthModal,
@@ -240,6 +427,8 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
       signInWithEmail,
       signUpWithEmail,
       sendPasswordReset,
+      linkPasswordToCurrentUser,
+      changePasswordForCurrentUser,
       logOut,
     }),
     [
@@ -247,6 +436,8 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
       authReady,
       authError,
       isNativeOrWebView,
+      hasPasswordProvider,
+      hasGoogleProvider,
       showAuthModal,
       openAuthModal,
       closeAuthModal,
@@ -255,6 +446,8 @@ export function FirebaseAuthProvider({ children }: { children: React.ReactNode }
       signInWithEmail,
       signUpWithEmail,
       sendPasswordReset,
+      linkPasswordToCurrentUser,
+      changePasswordForCurrentUser,
       logOut,
     ]
   );
