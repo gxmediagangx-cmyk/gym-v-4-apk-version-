@@ -44,7 +44,13 @@ import {
   DEFAULT_WORKOUT_SYSTEMS,
   localDb,
 } from './storage';
-import { getTodayDateKey } from './export-ai';
+import { getTodayDateKey, toLocalDateKey } from './export-ai';
+import {
+  NUTRITION_LAST_RESET_DATE_KEY,
+  hasMealSystemProgress,
+  resetAllMealSystemsChecks,
+  resetMealSystemChecks,
+} from './nutrition-helpers';
 import {
   REMOVED_BOXING_TEMPLATE_ID,
   REMOVED_SAMPLE_BOXING_LOG_ID,
@@ -688,6 +694,79 @@ class CloudSyncEngine {
     return mealMigrated.systems;
   }
 
+  private extractTimestampIso(raw: unknown): string | null {
+    if (!raw) return null;
+    if (typeof raw === 'string') return raw;
+    if (typeof raw === 'object' && raw !== null) {
+      const maybeTs = raw as { toDate?: () => Date; seconds?: number };
+      if (typeof maybeTs.toDate === 'function') {
+        try {
+          const d = maybeTs.toDate();
+          if (d instanceof Date && !isNaN(d.getTime())) return d.toISOString();
+        } catch {
+          return null;
+        }
+      }
+      if (typeof maybeTs.seconds === 'number') {
+        const d = new Date(maybeTs.seconds * 1000);
+        if (!isNaN(d.getTime())) return d.toISOString();
+      }
+    }
+    return null;
+  }
+
+  private async resetStaleCloudMealSystemsIfNeeded(
+    uid: string,
+    systems: MealSystem[],
+    updatedAtMap: Record<string, string>
+  ): Promise<MealSystem[]> {
+    const todayKey = getTodayDateKey();
+    let anyReset = false;
+
+    const nextSystems = systems.map((sys) => {
+      const updatedIso = updatedAtMap[toSafeFirestoreDocId(sys.id)] || updatedAtMap[sys.id];
+      const isFromPreviousDay = Boolean(updatedIso && toLocalDateKey(updatedIso) < todayKey);
+      if (!isFromPreviousDay) return sys;
+
+      const hasSelectedCustom = sys.meals.some((m) => {
+        const selectedOpt = m.options?.find((opt) => opt.id === m.selectedOptionId);
+        const hasStandard = m.options?.some((opt) => !opt.isCustom && !opt.id.startsWith('opt-custom-'));
+        return Boolean(
+          selectedOpt &&
+            (selectedOpt.isCustom || selectedOpt.id.startsWith('opt-custom-')) &&
+            hasStandard
+        );
+      });
+      if (!hasMealSystemProgress(sys) && !hasSelectedCustom) return sys;
+
+      anyReset = true;
+      return resetMealSystemChecks(sys);
+    });
+
+    if (anyReset) {
+      for (const sys of nextSystems) {
+        const prev = systems.find((s) => s.id === sys.id);
+        if (prev && prev !== sys) {
+          try {
+            await this.upsertDoc(uid, 'mealSystems', sys.id, this.toMealSystemPayload(sys));
+          } catch (err) {
+            console.warn('Could not push daily-reset meal system yet:', sys.id, err);
+          }
+        }
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(NUTRITION_LAST_RESET_DATE_KEY, todayKey);
+      } catch {
+        // Ignore
+      }
+    }
+
+    return anyReset ? nextSystems : systems;
+  }
+
   private async executePendingItem(uid: string, item: PendingSyncItem): Promise<void> {
     switch (item.kind) {
       case 'settings': {
@@ -704,8 +783,14 @@ class CloudSyncEngine {
         break;
       }
       case 'mealSystems': {
-        const systems =
+        const rawSystems =
           (item.payload as MealSystem[] | undefined) ?? (await localDb.loadMealSystems());
+        const todayKey = getTodayDateKey();
+        const queuedFromPrevDay =
+          item.queuedAt > 0 && toLocalDateKey(new Date(item.queuedAt).toISOString()) < todayKey;
+        const systems = queuedFromPrevDay
+          ? resetAllMealSystemsChecks(rawSystems).systems
+          : rawSystems;
         await this.syncCollectionArray(uid, 'mealSystems', systems, (s) =>
           this.toMealSystemPayload(s)
         );
@@ -1047,9 +1132,10 @@ class CloudSyncEngine {
   async pullCloudSnapshot(uid: string): Promise<{
     cloudHasData: boolean;
     snapshot: Partial<AppDataSnapshot>;
+    mealSystemsUpdatedAt: Record<string, string>;
   }> {
     const db = getFirebaseDb();
-    if (!db) return { cloudHasData: false, snapshot: {} };
+    if (!db) return { cloudHasData: false, snapshot: {}, mealSystemsUpdatedAt: {} };
 
     const [
       settingsDocs,
@@ -1090,10 +1176,11 @@ class CloudSyncEngine {
       walkingDocs.length > 0;
 
     if (!cloudHasData) {
-      return { cloudHasData: false, snapshot: {} };
+      return { cloudHasData: false, snapshot: {}, mealSystemsUpdatedAt: {} };
     }
 
     const snapshot: Partial<AppDataSnapshot> = {};
+    const mealSystemsUpdatedAt: Record<string, string> = {};
 
     if (settingsDocs.length > 0) {
       const cleaned = this.stripServerFields(settingsDocs[0]) as Record<string, unknown>;
@@ -1119,6 +1206,10 @@ class CloudSyncEngine {
     if (mealSystemDocs.length > 0) {
       const deletedIds = new Set<string>();
       snapshot.mealSystems = mealSystemDocs.map((d) => {
+        const updatedIso = this.extractTimestampIso(d.updatedAt);
+        if (updatedIso) {
+          mealSystemsUpdatedAt[d.docId] = updatedIso;
+        }
         const cleaned = this.stripServerFields(d) as Record<string, unknown>;
         if (Array.isArray(cleaned.deletedMealIds)) {
           cleaned.deletedMealIds.forEach((id) => {
@@ -1183,7 +1274,7 @@ class CloudSyncEngine {
       );
     }
 
-    return { cloudHasData: true, snapshot };
+    return { cloudHasData: true, snapshot, mealSystemsUpdatedAt };
   }
 
   async pushFullSnapshotToCloud(
@@ -1373,7 +1464,8 @@ class CloudSyncEngine {
       const lastSyncedUid =
         typeof window !== 'undefined' ? localStorage.getItem(LAST_SYNCED_UID_KEY) : null;
 
-      const { cloudHasData, snapshot: cloudSnapshot } = await this.pullCloudSnapshot(uid);
+      const { cloudHasData, snapshot: cloudSnapshot, mealSystemsUpdatedAt } =
+        await this.pullCloudSnapshot(uid);
 
       const localIsModified = hasCustomLocalData(
         localSnapshot,
@@ -1445,9 +1537,14 @@ class CloudSyncEngine {
             }
           }
           if (refreshed.snapshot.mealSystems) {
-            refreshed.snapshot.mealSystems = await this.migrateMealSystemsIfNeeded(
+            const migratedMeals = await this.migrateMealSystemsIfNeeded(
               uid,
               refreshed.snapshot.mealSystems
+            );
+            refreshed.snapshot.mealSystems = await this.resetStaleCloudMealSystemsIfNeeded(
+              uid,
+              migratedMeals,
+              refreshed.mealSystemsUpdatedAt
             );
           }
           if (refreshed.snapshot.boxingWorkouts) {
@@ -1520,9 +1617,14 @@ class CloudSyncEngine {
           }
         }
         if (cloudSnapshot.mealSystems) {
-          cloudSnapshot.mealSystems = await this.migrateMealSystemsIfNeeded(
+          const migratedMeals = await this.migrateMealSystemsIfNeeded(
             uid,
             cloudSnapshot.mealSystems
+          );
+          cloudSnapshot.mealSystems = await this.resetStaleCloudMealSystemsIfNeeded(
+            uid,
+            migratedMeals,
+            mealSystemsUpdatedAt
           );
         }
         if (cloudSnapshot.boxingWorkouts) {
@@ -1601,12 +1703,17 @@ class CloudSyncEngine {
     if (!this.isOnline()) return null;
     this.emit({ ...this.state, status: 'syncing', lastError: null });
     try {
-      const { cloudHasData, snapshot } = await this.pullCloudSnapshot(user.uid);
+      const { cloudHasData, snapshot, mealSystemsUpdatedAt } = await this.pullCloudSnapshot(user.uid);
       if (cloudHasData) {
         if (snapshot.mealSystems) {
-          snapshot.mealSystems = await this.migrateMealSystemsIfNeeded(
+          const migratedMeals = await this.migrateMealSystemsIfNeeded(
             user.uid,
             snapshot.mealSystems
+          );
+          snapshot.mealSystems = await this.resetStaleCloudMealSystemsIfNeeded(
+            user.uid,
+            migratedMeals,
+            mealSystemsUpdatedAt
           );
         }
         await this.persistSnapshotToLocal(snapshot);
@@ -1662,6 +1769,21 @@ class CloudSyncEngine {
   queueMealSystemsSync(systems: MealSystem[]): void {
     markLocalDataModified();
     this.scheduleDebounced(this.currentUid, {
+      key: 'mealSystems',
+      kind: 'mealSystems',
+      payload: systems,
+      queuedAt: Date.now(),
+    });
+  }
+
+  async syncMealSystemsImmediate(systems: MealSystem[]): Promise<void> {
+    markLocalDataModified();
+    const existingTimer = this.debounceTimers.get('mealSystems');
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.debounceTimers.delete('mealSystems');
+    }
+    await this.runOrQueue(this.currentUid, {
       key: 'mealSystems',
       kind: 'mealSystems',
       payload: systems,

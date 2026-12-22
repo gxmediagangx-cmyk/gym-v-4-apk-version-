@@ -52,6 +52,11 @@ import { soundManager } from '@/lib/sound';
 import { APP_THEMES } from '@/lib/themes';
 import { computeActiveMomentumStreak, computeExerciseStreakAnalytics } from '@/lib/training-helpers';
 import { rolloverTemporaryNotesForNewDay } from '@/lib/notes-warnings-helpers';
+import {
+  NUTRITION_LAST_RESET_DATE_KEY,
+  resetAllMealSystemsChecks,
+  shouldAutoResetMealsForNewDay,
+} from '@/lib/nutrition-helpers';
 import { useFirebaseAuth } from '@/components/auth/FirebaseAuthProvider';
 import { useOnlineStatus } from '@/hooks/use-online';
 import { firebaseSync } from '@/lib/firebase-sync';
@@ -102,6 +107,7 @@ export function GymApp() {
   // Keep latest state in refs for overnight 5:00 AM rollover checks
   const workoutSystemsRef = React.useRef<WorkoutSystem[]>(workoutSystems);
   const boxingWorkoutsRef = React.useRef<BoxingWorkout[]>(boxingWorkouts);
+  const mealSystemsRef = React.useRef<MealSystem[]>(mealSystems);
 
   useEffect(() => {
     workoutSystemsRef.current = workoutSystems;
@@ -110,6 +116,10 @@ export function GymApp() {
   useEffect(() => {
     boxingWorkoutsRef.current = boxingWorkouts;
   }, [boxingWorkouts]);
+
+  useEffect(() => {
+    mealSystemsRef.current = mealSystems;
+  }, [mealSystems]);
 
   // Persist active tab across mobile reloads/offline sessions
   useEffect(() => {
@@ -149,15 +159,27 @@ export function GymApp() {
           localDb.loadDailyRoutines(),
         ]);
         const savedMeals = savedMealsResult.systems;
-        if (savedMealsResult.migrated) {
-          firebaseSync.queueMealSystemsSync(savedMeals);
-        }
-
         const todayKey = getTodayDateKey();
         const lastDateKey =
           typeof window !== 'undefined'
             ? localStorage.getItem(NOTES_LAST_FITNESS_DATE_KEY)
             : todayKey;
+        const lastMealResetKey =
+          typeof window !== 'undefined'
+            ? localStorage.getItem(NUTRITION_LAST_RESET_DATE_KEY) || lastDateKey
+            : todayKey;
+
+        const mealRollover = shouldAutoResetMealsForNewDay(lastMealResetKey, todayKey)
+          ? resetAllMealSystemsChecks(savedMeals)
+          : { systems: savedMeals, changed: false };
+        const finalMeals = mealRollover.systems;
+
+        if (mealRollover.changed) {
+          await localDb.saveMealSystems(finalMeals);
+          void firebaseSync.syncMealSystemsImmediate(finalMeals);
+        } else if (savedMealsResult.migrated) {
+          firebaseSync.queueMealSystemsSync(finalMeals);
+        }
 
         const rolled = rolloverTemporaryNotesForNewDay({
           workoutSystems: savedWorkouts,
@@ -202,6 +224,7 @@ export function GymApp() {
               draftKeysToRemove.forEach((k) => localStorage.removeItem(k));
             }
             localStorage.setItem(NOTES_LAST_FITNESS_DATE_KEY, rolled.nextLastDateKey);
+            localStorage.setItem(NUTRITION_LAST_RESET_DATE_KEY, todayKey);
 
             const savedTab = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as ActiveTab | null;
             if (savedTab && VALID_TABS.includes(savedTab)) {
@@ -217,7 +240,7 @@ export function GymApp() {
 
         setSettings(savedSettings);
         setWorkoutSystems(finalWorkouts);
-        setMealSystems(savedMeals);
+        setMealSystems(finalMeals);
         setWalkingSessions(savedWalks);
         setWorkoutLogs(savedLogs);
         setBoxingWorkouts(finalBoxing);
@@ -276,10 +299,17 @@ export function GymApp() {
           firebaseSync.queueDailyRoutinesSync(rolled.dailyRoutines);
           setSyncRevision((prev) => prev + 1);
         }
+        const mealReset = resetAllMealSystemsChecks(mealSystemsRef.current);
+        if (mealReset.changed) {
+          setMealSystems(mealReset.systems);
+          await localDb.saveMealSystems(mealReset.systems);
+          void firebaseSync.syncMealSystemsImmediate(mealReset.systems);
+        }
         if (rolled.shouldClearDrafts) {
           localStorage.removeItem('osama_routine_session_notes');
         }
         localStorage.setItem(NOTES_LAST_FITNESS_DATE_KEY, todayKey);
+        localStorage.setItem(NUTRITION_LAST_RESET_DATE_KEY, todayKey);
       } catch (e) {
         console.warn('Note rollover check skipped:', e);
       }
@@ -361,10 +391,17 @@ export function GymApp() {
     firebaseSync.queueWorkoutSystemsSync(newSystems);
   };
 
-  const handleUpdateMealSystems = (newMeals: MealSystem[]) => {
+  const handleUpdateMealSystems = (
+    newMeals: MealSystem[],
+    options?: { immediate?: boolean }
+  ) => {
     setMealSystems(newMeals);
     localDb.saveMealSystems(newMeals);
-    firebaseSync.queueMealSystemsSync(newMeals);
+    if (options?.immediate) {
+      void firebaseSync.syncMealSystemsImmediate(newMeals);
+    } else {
+      firebaseSync.queueMealSystemsSync(newMeals);
+    }
   };
 
   const handleUpdateWalkingSessions = (newWalks: WalkingSession[]) => {

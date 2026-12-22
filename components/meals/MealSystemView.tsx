@@ -54,7 +54,13 @@ import { formatSafeNumber, formatTimeTo12h, formatTimeTo24h, formatSafeDate, cal
 import { soundManager } from '@/lib/sound';
 import { getTodayDateKey, formatReadableDateKey, generateNutritionReportText } from '@/lib/export-ai';
 import { DEFAULT_MEAL_SYSTEMS } from '@/lib/default-meals';
-import { cloneDefaultMealSystems } from '@/lib/nutrition-helpers';
+import {
+  cloneDefaultMealSystems,
+  hasAnyMealSystemsProgress,
+  hasMealSystemProgress,
+  resetAllMealSystemsChecks,
+  resetMealSystemChecks,
+} from '@/lib/nutrition-helpers';
 import { localDb } from '@/lib/storage';
 import { firebaseSync } from '@/lib/firebase-sync';
 
@@ -63,7 +69,7 @@ interface MealSystemViewProps {
   walkingSessions: WalkingSession[];
   nutritionLogs?: CompletedNutritionLog[];
   settings: AppSettings;
-  onUpdateMealSystems: (updated: MealSystem[]) => void;
+  onUpdateMealSystems: (updated: MealSystem[], options?: { immediate?: boolean }) => void;
   onUpdateWalkingSessions: (updated: WalkingSession[]) => void;
   onSaveNutritionLog?: (log: CompletedNutritionLog) => void;
   onDeleteNutritionLog?: (logId: string) => void;
@@ -270,6 +276,13 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
   // Restore Default Meals Confirmation Modal State (replaces window.confirm)
   const [isRestoreDefaultConfirmOpen, setIsRestoreDefaultConfirmOpen] = useState(false);
 
+  // Guard against accidentally overwriting today's saved report with an empty reset board
+  const [isOverwriteEmptyConfirmOpen, setIsOverwriteEmptyConfirmOpen] = useState(false);
+
+  // Explicit confirmation modal for Reset Day (resets all checked meals, foods, water & supplements across routines)
+  const [isResetDayConfirmOpen, setIsResetDayConfirmOpen] = useState(false);
+  const [resetToast, setResetToast] = useState(false);
+
   // Quick inline food adder for active option in a meal
   const [quickAddFoodMealId, setQuickAddFoodMealId] = useState<string | null>(null);
   const [quickFoodName, setQuickFoodName] = useState('');
@@ -277,8 +290,40 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
   const [quickFoodCalories, setQuickFoodCalories] = useState('');
   const [quickFoodProtein, setQuickFoodProtein] = useState('');
 
-  // Accordion drawer state for alternative replacement options per meal
-  const [expandedReplacements, setExpandedReplacements] = useState<Record<string, boolean>>({});
+  // Accordion drawer state for alternative replacement options per meal (collapsed by default to save space)
+  const [expandedReplacements, setExpandedReplacements] = useState<Record<string, boolean>>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('osama_meal_expanded_options');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return {};
+  });
+
+  // Collapse state for each meal's active/eaten food items checklist (open by default until user collapses)
+  const [collapsedFoods, setCollapsedFoods] = useState<Record<string, boolean>>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('osama_meal_collapsed_foods');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return {};
+  });
+
+  // Expand state for saved Nutrition History day cards (collapsed by default to save space)
+  const [expandedHistoryLogs, setExpandedHistoryLogs] = useState<Record<string, boolean>>({});
 
   // Quick inline manual note editor per meal
   const [editingMealNoteId, setEditingMealNoteId] = useState<string | null>(null);
@@ -363,26 +408,94 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
   }
 
   const waterTarget = currentSystem.waterTarget || 8;
-  const waterCount = Math.min(waterTarget, Math.max(0, currentSystem.waterCount ?? 6));
+  const waterCount = Math.min(waterTarget, Math.max(0, currentSystem.waterCount ?? 0));
   const supplements: SupplementItem[] = currentSystem.supplements || [
-    { id: 'sup-1', name: 'Creatine 5g', taken: true },
+    { id: 'sup-1', name: 'Creatine 5g', taken: false },
     { id: 'sup-2', name: 'Multivitamin', taken: false },
   ];
 
-  const updateCurrentSystem = (updater: (sys: MealSystem) => MealSystem) => {
+  const updateCurrentSystem = (
+    updater: (sys: MealSystem) => MealSystem,
+    options?: { immediate?: boolean }
+  ) => {
     const updatedSystems = mealSystems.map((s) =>
       s.id === currentSystem.id ? updater(s) : s
     );
-    onUpdateMealSystems(updatedSystems);
+    onUpdateMealSystems(updatedSystems, options);
   };
 
-  // Toggle drawer for replacements
+  const persistExpandedReplacements = (next: Record<string, boolean>) => {
+    setExpandedReplacements(next);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('osama_meal_expanded_options', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const persistCollapsedFoods = (next: Record<string, boolean>) => {
+    setCollapsedFoods(next);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('osama_meal_collapsed_foods', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  // Toggle drawer for replacements/options
   const toggleReplacementsDrawer = (mealId: string) => {
     soundManager.playClickPop();
-    setExpandedReplacements((prev) => ({
-      ...prev,
-      [mealId]: !prev[mealId],
-    }));
+    persistExpandedReplacements({
+      ...expandedReplacements,
+      [mealId]: !(expandedReplacements[mealId] ?? false),
+    });
+  };
+
+  // Toggle active/eaten food items checklist inside a meal card
+  const toggleMealFoodsCollapse = (mealId: string) => {
+    soundManager.playClickPop();
+    persistCollapsedFoods({
+      ...collapsedFoods,
+      [mealId]: !(collapsedFoods[mealId] ?? false),
+    });
+  };
+
+  // Bulk collapse/expand controls for current routine
+  const handleToggleAllFoods = (collapse: boolean) => {
+    soundManager.playClickPop();
+    const next: Record<string, boolean> = { ...collapsedFoods };
+    currentSystem.meals.forEach((m) => {
+      next[m.id] = collapse;
+    });
+    persistCollapsedFoods(next);
+  };
+
+  const handleToggleAllOptions = (expand: boolean) => {
+    soundManager.playClickPop();
+    const next: Record<string, boolean> = { ...expandedReplacements };
+    currentSystem.meals.forEach((m) => {
+      next[m.id] = expand;
+    });
+    persistExpandedReplacements(next);
+  };
+
+  const handleToggleEatenMealsCollapse = (collapse: boolean) => {
+    soundManager.playClickPop();
+    const nextFoods: Record<string, boolean> = { ...collapsedFoods };
+    const nextOpts: Record<string, boolean> = { ...expandedReplacements };
+    currentSystem.meals.forEach((m) => {
+      const done = m.consumed || (m.foods.length > 0 && m.foods.every((f) => f.consumed));
+      if (done) {
+        nextFoods[m.id] = collapse;
+        if (collapse) nextOpts[m.id] = false;
+      }
+    });
+    persistCollapsedFoods(nextFoods);
+    if (collapse) persistExpandedReplacements(nextOpts);
   };
 
   // Quick manual note editing for meals
@@ -862,16 +975,17 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
     soundManager.playClickPop();
     updateCurrentSystem((sys) => ({
       ...sys,
-      meals: sys.meals.map((m) =>
-        m.id === mealId
-          ? {
-              ...m,
-              foods: m.foods.map((f) =>
-                f.id === foodId ? { ...f, consumed: !f.consumed } : f
-              ),
-            }
-          : m
-      ),
+      meals: sys.meals.map((m) => {
+        if (m.id !== mealId) return m;
+        const nextFoods = m.foods.map((f) =>
+          f.id === foodId ? { ...f, consumed: !f.consumed } : f
+        );
+        return {
+          ...m,
+          consumed: nextFoods.length > 0 && nextFoods.every((f) => f.consumed),
+          foods: nextFoods,
+        };
+      }),
     }));
   };
 
@@ -892,6 +1006,13 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
           : m
       ),
     }));
+    // When marking a meal eaten, auto-collapse its replacement options drawer so the card stays tidy
+    if (nextState && (expandedReplacements[meal.id] ?? false)) {
+      persistExpandedReplacements({
+        ...expandedReplacements,
+        [meal.id]: false,
+      });
+    }
   };
 
   // Reorder / Move meal up or down in current routine
@@ -1112,15 +1233,19 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
 
   const handleResetDayChecks = () => {
     soundManager.playClickPop();
-    updateCurrentSystem((sys) => ({
-      ...sys,
-      waterCount: 0,
-      supplements: (sys.supplements || supplements).map((s) => ({ ...s, taken: false })),
-      meals: sys.meals.map((m) => ({
-        ...m,
-        foods: m.foods.map((f) => ({ ...f, consumed: false })),
-      })),
-    }));
+    setIsResetDayConfirmOpen(true);
+  };
+
+  const handleConfirmResetDay = () => {
+    soundManager.playClickPop();
+    const { systems: resetSystems } = resetAllMealSystemsChecks(mealSystems);
+    onUpdateMealSystems(resetSystems, { immediate: true });
+    persistExpandedReplacements({});
+    persistCollapsedFoods({});
+    setEditingMealNoteId(null);
+    setIsResetDayConfirmOpen(false);
+    setResetToast(true);
+    setTimeout(() => setResetToast(false), 2500);
   };
 
   const handleResetToPlanDefaults = () => {
@@ -1171,6 +1296,15 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
   const completedMealsCount = currentSystem.meals.filter(
     (m) => m.consumed || (m.foods.length > 0 && m.foods.every((f) => f.consumed))
   ).length;
+  const hasProgress = hasMealSystemProgress(currentSystem);
+  const hasAnyProgress = hasAnyMealSystemsProgress(mealSystems);
+  const savedTodayLog = nutritionLogs.find((n) => n.date === todayStr);
+  const anyFoodsExpanded = currentSystem.meals.some((m) => !(collapsedFoods[m.id] ?? false));
+  const anyOptionsExpanded = currentSystem.meals.some((m) => Boolean(expandedReplacements[m.id]));
+  const eatenMealsList = currentSystem.meals.filter(
+    (m) => m.consumed || (m.foods.length > 0 && m.foods.every((f) => f.consumed))
+  );
+  const anyEatenExpanded = eatenMealsList.some((m) => !(collapsedFoods[m.id] ?? false));
 
   // Wake-up Time & Sleep Time handlers
   const handleWakeTimeChange = (newVal: string) => {
@@ -1222,7 +1356,7 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
     onDailyMetricsChange?.();
   };
 
-  const handleFinishNutritionDay = () => {
+  const commitFinishNutritionDay = () => {
     const dateKey = getTodayDateKey();
     const parsedWeight = morningWeight.trim() ? parseFloat(morningWeight.trim()) : undefined;
     const sleepDur = calculateSleepDuration(sleepTime, wakeTime);
@@ -1281,9 +1415,26 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
     }
 
     soundManager.playOverloadLevelUp();
+    // Save the permanent report snapshot first, then immediately reset ALL routines & push to cloud right away
     onSaveNutritionLog?.(log);
+    const { systems: resetSystems } = resetAllMealSystemsChecks(mealSystems);
+    onUpdateMealSystems(resetSystems, { immediate: true });
+    persistExpandedReplacements({});
+    persistCollapsedFoods({});
+    setEditingMealNoteId(null);
+    setIsOverwriteEmptyConfirmOpen(false);
     setSavedToast(true);
-    setTimeout(() => setSavedToast(false), 2600);
+    setTimeout(() => setSavedToast(false), 3000);
+  };
+
+  const handleFinishNutritionDay = () => {
+    // Protect an already-saved report for today from being accidentally overwritten by an empty reset board
+    if (!hasProgress && savedTodayLog) {
+      soundManager.playClickPop();
+      setIsOverwriteEmptyConfirmOpen(true);
+      return;
+    }
+    commitFinishNutritionDay();
   };
 
   return (
@@ -1433,7 +1584,7 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
             </div>
 
             {/* Date Bar & Reset / Progress */}
-            <div className="mt-4 flex items-center justify-between">
+            <div className="mt-4 flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 text-sm sm:text-base font-bold text-zinc-100">
                 <Calendar className="w-4 h-4 text-[#d4b26f]" />
                 <span suppressHydrationWarning>{formattedTodayDate}</span>
@@ -1443,15 +1594,30 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                 <span className="rounded-lg bg-white/[0.05] px-2.5 py-1 font-mono text-xs font-bold text-[#eed891]">
                   {completedMealsCount}/{totalMealsCount} Meals
                 </span>
-                {completedMealsCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleResetDayChecks}
-                    className="text-[11px] font-semibold text-zinc-500 hover:text-zinc-300 transition cursor-pointer"
-                  >
-                    Reset
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={handleResetDayChecks}
+                  className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                    resetToast
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : hasAnyProgress
+                      ? 'border-amber-500/40 bg-amber-500/15 text-[#eed891] hover:bg-amber-500/25'
+                      : 'border-white/10 bg-white/[0.04] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.08]'
+                  }`}
+                  title="Uncheck all meals, foods, water, and supplements across all routines for today"
+                >
+                  {resetToast ? (
+                    <>
+                      <Check className="w-3 h-3 stroke-[3]" />
+                      <span>Cleared!</span>
+                    </>
+                  ) : (
+                    <>
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset Day</span>
+                    </>
+                  )}
+                </button>
               </div>
             </div>
           </div>
@@ -1572,6 +1738,65 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                 </div>
               </div>
 
+              {/* Bulk Collapse / Show Controls Bar */}
+              <div className="flex items-center gap-1.5 flex-wrap rounded-2xl border border-white/[0.08] bg-[#14141a] p-2 shadow-sm">
+                <button
+                  type="button"
+                  onClick={() => handleToggleAllFoods(anyFoodsExpanded)}
+                  className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-white/10 bg-[#1b1b22] px-2.5 py-2 text-[11px] font-bold text-zinc-200 hover:border-[#d4b26f]/40 hover:text-[#eed891] transition cursor-pointer"
+                >
+                  {anyFoodsExpanded ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0 text-[#d4b26f]" />
+                      <span>Hide Food</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[#d4b26f]" />
+                      <span>Show Food</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleToggleAllOptions(!anyOptionsExpanded)}
+                  className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-[#d4b26f]/30 bg-[#d4b26f]/10 px-2.5 py-2 text-[11px] font-bold text-[#eed891] hover:bg-[#d4b26f]/20 transition cursor-pointer"
+                >
+                  {anyOptionsExpanded ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                      <span>Hide Options</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                      <span>Show Options</span>
+                    </>
+                  )}
+                </button>
+
+                {completedMealsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleEatenMealsCollapse(anyEatenExpanded)}
+                    className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-2 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
+                  >
+                    {anyEatenExpanded ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                        <span>Hide Eaten ({completedMealsCount})</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                        <span>Show Eaten ({completedMealsCount})</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
               {/* Meal Cards List */}
               {currentSystem.meals.map((meal, index) => {
                 const isMealComplete =
@@ -1604,7 +1829,9 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                 const optFats =
                   activeOption?.foods.reduce((acc, f) => acc + (f.fats || 0), 0) || 0;
 
-                const isExpanded = expandedReplacements[meal.id] ?? true;
+                const isExpanded = expandedReplacements[meal.id] ?? false;
+                const isFoodCollapsed = collapsedFoods[meal.id] ?? false;
+                const checkedFoodsCount = meal.foods.filter((f) => f.consumed || isMealComplete).length;
 
                 return (
                   <div
@@ -1730,8 +1957,55 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                       </div>
                     </div>
 
+                    {/* Quick Collapse / Show Bar for Food Items & Options */}
+                    <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#101016] border-b border-white/[0.05]">
+                      <button
+                        type="button"
+                        onClick={() => toggleMealFoodsCollapse(meal.id)}
+                        aria-expanded={!isFoodCollapsed}
+                        className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition cursor-pointer ${
+                          isMealComplete
+                            ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                            : 'border-white/10 bg-white/[0.04] text-zinc-200 hover:border-[#d4b26f]/40 hover:text-[#eed891]'
+                        }`}
+                      >
+                        {isFoodCollapsed ? (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>
+                          {isFoodCollapsed
+                            ? isMealComplete
+                              ? `Show Eaten (${checkedFoodsCount}/${meal.foods.length})`
+                              : `Show Food (${checkedFoodsCount}/${meal.foods.length})`
+                            : isMealComplete
+                            ? 'Hide Eaten'
+                            : 'Hide Food'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleReplacementsDrawer(meal.id)}
+                        aria-expanded={isExpanded}
+                        className="flex items-center gap-1.5 rounded-lg border border-[#d4b26f]/35 bg-[#d4b26f]/10 px-2.5 py-1.5 text-[11px] font-bold text-[#eed891] hover:bg-[#d4b26f]/20 transition cursor-pointer"
+                      >
+                        {isExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>
+                          {isExpanded
+                            ? `Hide Options (${mealOptions.length})`
+                            : `Show Options (${mealOptions.length})`}
+                        </span>
+                      </button>
+                    </div>
+
                     {/* Macro Chips for Currently Selected Option */}
-                    {(optCalories > 0 || optProtein > 0) && (
+                    {!isFoodCollapsed && (optCalories > 0 || optProtein > 0) && (
                       <div className="flex items-center gap-2 px-4 py-2 bg-black/25 text-[11px] font-mono text-zinc-300 border-b border-white/[0.04] overflow-x-auto no-scrollbar">
                         <span className="font-bold text-[#eed891]">{optCalories} kcal</span>
                         <span className="text-zinc-600">|</span>
@@ -1744,9 +2018,10 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                     )}
 
                     {/* Foods Checklist in Selected Option */}
+                    {!isFoodCollapsed && (
                     <div className="px-4 py-3 space-y-1.5">
                       <div className="text-[11px] font-black uppercase tracking-wider text-zinc-400 mb-1 flex items-center justify-between">
-                        <span>Active Food Items:</span>
+                        <span>{isMealComplete ? 'What You Ate:' : 'What to Eat:'}</span>
                         <span className="text-[10px] font-normal text-zinc-500">Tap item to check off</span>
                       </div>
                       {meal.foods.length === 0 ? (
@@ -1987,22 +2262,16 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                         </div>
                       )}
                     </div>
+                    )}
 
                     {/* Replacements Header & Expandable Radio List */}
-                    <div className="border-t border-white/[0.06] bg-[#0f0f14]/80 p-3 sm:p-4">
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => toggleReplacementsDrawer(meal.id)}
-                          className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-[#eed891] hover:text-white transition cursor-pointer"
-                        >
-                          <span>Replacements &amp; Alternatives ({mealOptions.length})</span>
-                          {isExpanded ? (
-                            <ChevronUp className="w-4 h-4 text-[#d4b26f]" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 text-[#d4b26f]" />
-                          )}
-                        </button>
+                    <div className={`bg-[#0f0f14]/80 ${isExpanded ? 'border-t border-white/[0.06] p-3 sm:p-4' : 'px-3.5 py-2 border-t border-white/[0.04]'}`}>
+                      <div className={`flex items-center gap-2 flex-wrap ${isExpanded ? 'justify-between' : 'justify-end'}`}>
+                        {isExpanded && (
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                            Pick 1 option ({mealOptions.length})
+                          </span>
+                        )}
 
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
@@ -2375,7 +2644,7 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                     </div>
                     <span className="truncate">
                       {savedToast
-                        ? 'Nutrition Day Saved!'
+                        ? 'Saved & Board Reset!'
                         : 'Save Nutrition Day'}
                     </span>
                   </div>
@@ -2565,39 +2834,61 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
           {/* ----------------------------------------------------------------- */}
           {nutritionSubTab === 'history' && (
             <div className="space-y-3.5">
-              <div className="rounded-2xl border border-white/[0.08] bg-[#14141a] p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
-                  <div>
-                    <div className="text-xs font-bold uppercase tracking-wider text-[#d4b26f]">
-                      Today&apos;s Adherence
+              {(() => {
+                const showSavedSummary = !hasProgress && Boolean(savedTodayLog);
+                const summaryMealsDone = showSavedSummary
+                  ? savedTodayLog!.mealsCompletedCount
+                  : completedMealsCount;
+                const summaryMealsTotal = showSavedSummary
+                  ? savedTodayLog!.totalMealsCount
+                  : totalMealsCount;
+                const summaryWater = showSavedSummary
+                  ? savedTodayLog!.waterGlasses
+                  : waterCount;
+                const summaryWaterTarget = showSavedSummary
+                  ? savedTodayLog!.waterTarget
+                  : waterTarget;
+                const summarySups = showSavedSummary
+                  ? savedTodayLog!.supplements
+                  : supplements;
+                return (
+                  <div className="rounded-2xl border border-white/[0.08] bg-[#14141a] p-5 space-y-4">
+                    <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
+                      <div>
+                        <div className="text-xs font-bold uppercase tracking-wider text-[#d4b26f]">
+                          {showSavedSummary
+                            ? "Today's Saved Report · Board Reset"
+                            : "Today's Adherence"}
+                        </div>
+                        <div className="text-lg font-black text-white mt-0.5">
+                          {summaryMealsDone} of {summaryMealsTotal} Meals Completed
+                        </div>
+                      </div>
+                      <div className="text-right font-mono text-2xl font-black text-[#eed891]">
+                        {summaryMealsTotal > 0
+                          ? Math.round((summaryMealsDone / summaryMealsTotal) * 100)
+                          : 0}
+                        %
+                      </div>
                     </div>
-                    <div className="text-lg font-black text-white mt-0.5">
-                      {completedMealsCount} of {totalMealsCount} Meals Completed
-                    </div>
-                  </div>
-                  <div className="text-right font-mono text-2xl font-black text-[#eed891]">
-                    {totalMealsCount > 0
-                      ? Math.round((completedMealsCount / totalMealsCount) * 100)
-                      : 0}
-                    %
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="rounded-xl border border-white/[0.06] bg-[#1b1b22] p-3.5">
-                    <div className="text-xs text-zinc-400 font-semibold">Water Intake</div>
-                    <div className="mt-1 font-mono text-lg font-black text-[#70b8ff]">
-                      {waterCount} / {waterTarget} glasses
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="rounded-xl border border-white/[0.06] bg-[#1b1b22] p-3.5">
+                        <div className="text-xs text-zinc-400 font-semibold">Water Intake</div>
+                        <div className="mt-1 font-mono text-lg font-black text-[#70b8ff]">
+                          {summaryWater} / {summaryWaterTarget} glasses
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-white/[0.06] bg-[#1b1b22] p-3.5">
+                        <div className="text-xs text-zinc-400 font-semibold">Supplements</div>
+                        <div className="mt-1 font-mono text-lg font-black text-[#eed891]">
+                          {summarySups.filter((s) => s.taken).length} / {summarySups.length} taken
+                        </div>
+                      </div>
                     </div>
                   </div>
-                  <div className="rounded-xl border border-white/[0.06] bg-[#1b1b22] p-3.5">
-                    <div className="text-xs text-zinc-400 font-semibold">Supplements</div>
-                    <div className="mt-1 font-mono text-lg font-black text-[#eed891]">
-                      {supplements.filter((s) => s.taken).length} / {supplements.length} taken
-                    </div>
-                  </div>
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Saved Nutrition Days List */}
               <div className="space-y-2.5">
@@ -2613,13 +2904,14 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                   nutritionLogs.map((nLog) => {
                     const eaten = nLog.meals.filter((m) => m.completed);
                     const missed = nLog.meals.filter((m) => !m.completed);
+                    const isLogExpanded = Boolean(expandedHistoryLogs[nLog.id]);
                     return (
                       <div
                         key={nLog.id}
                         className="rounded-2xl border border-white/[0.08] bg-[#14141a] p-4 space-y-2.5"
                       >
-                        <div className="flex items-center justify-between">
-                          <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
                             <div className="text-sm font-extrabold text-white">
                               {formatReadableDateKey(nLog.date)}
                             </div>
@@ -2631,32 +2923,70 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                             </div>
                           </div>
 
-                          {onDeleteNutritionLog && (
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
-                              onClick={() => onDeleteNutritionLog(nLog.id)}
-                              className="p-1.5 text-zinc-500 hover:text-rose-400 cursor-pointer"
-                              title="Delete nutrition day"
+                              onClick={() => {
+                                soundManager.playClickPop();
+                                setExpandedHistoryLogs((prev) => ({
+                                  ...prev,
+                                  [nLog.id]: !isLogExpanded,
+                                }));
+                              }}
+                              aria-expanded={isLogExpanded}
+                              className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[11px] font-bold text-[#eed891] hover:bg-white/[0.08] transition cursor-pointer"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              {isLogExpanded ? (
+                                <>
+                                  <ChevronUp className="w-3.5 h-3.5" />
+                                  <span>Hide</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                  <span>Show</span>
+                                </>
+                              )}
                             </button>
-                          )}
+
+                            {onDeleteNutritionLog && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteNutritionLog(nLog.id)}
+                                className="p-1.5 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                                title="Delete nutrition day"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
                         </div>
 
-                        <div className="grid grid-cols-1 gap-1.5 text-xs pt-1 border-t border-white/[0.05]">
-                          {eaten.length > 0 && (
-                            <div className="text-emerald-300/90">
-                              <strong className="text-emerald-400">Ate:</strong>{' '}
-                              {eaten.map((m) => m.mealName).join(', ')}
-                            </div>
-                          )}
-                          {missed.length > 0 && (
-                            <div className="text-rose-300/90">
-                              <strong className="text-rose-400">Forgot/Skipped:</strong>{' '}
-                              {missed.map((m) => m.mealName).join(', ')}
-                            </div>
-                          )}
-                        </div>
+                        {isLogExpanded && (
+                          <div className="grid grid-cols-1 gap-1.5 text-xs pt-2 border-t border-white/[0.05]">
+                            {eaten.length > 0 && (
+                              <div className="text-emerald-300/90 space-y-1">
+                                <strong className="text-emerald-400 block">
+                                  Ate ({eaten.length}):
+                                </strong>
+                                {eaten.map((m) => (
+                                  <div key={m.mealId} className="pl-2 text-zinc-200">
+                                    • <span className="font-semibold">{m.mealName}</span>
+                                    {m.selectedOptionTitle ? (
+                                      <span className="text-zinc-400"> — {m.selectedOptionTitle}</span>
+                                    ) : null}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {missed.length > 0 && (
+                              <div className="text-rose-300/90 pt-1">
+                                <strong className="text-rose-400">Forgot/Skipped ({missed.length}):</strong>{' '}
+                                {missed.map((m) => m.mealName).join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })
@@ -3825,6 +4155,81 @@ export const MealSystemView: React.FC<MealSystemViewProps> = ({
                 className="flex-1 rounded-xl bg-[#d4b26f] hover:bg-[#e2c487] py-2.5 text-xs font-black uppercase text-black shadow-lg cursor-pointer transition active:scale-95"
               >
                 Reset Meals
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Overwrite Saved Report With Empty Board Confirmation Modal */}
+      {isOverwriteEmptyConfirmOpen && savedTodayLog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-in fade-in">
+          <div className="w-full max-w-sm rounded-2xl border border-amber-500/30 bg-[#14141a] p-5 shadow-2xl text-white">
+            <div className="flex items-center gap-2.5 text-[#eed891] mb-2">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15">
+                <AlertTriangle className="h-5 w-5 text-[#eed891]" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Today&apos;s Report Already Saved</h3>
+                <p className="text-[11px] text-zinc-400">{formattedTodayDate}</p>
+              </div>
+            </div>
+            <p className="text-xs text-zinc-300 mt-2 leading-relaxed">
+              Your report is already saved ({savedTodayLog.mealsCompletedCount}/{savedTodayLog.totalMealsCount} meals, {savedTodayLog.waterGlasses}/{savedTodayLog.waterTarget} water) and the board was reset. Saving an empty board would overwrite it.
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setIsOverwriteEmptyConfirmOpen(false)}
+                className="flex-1 rounded-xl bg-[#d4b26f] hover:bg-[#e2c487] py-2.5 text-xs font-black uppercase text-black shadow-lg cursor-pointer transition active:scale-95"
+              >
+                Keep Saved Report
+              </button>
+              <button
+                type="button"
+                onClick={commitFinishNutritionDay}
+                className="flex-1 rounded-xl border border-rose-500/30 bg-rose-500/10 py-2.5 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+              >
+                Overwrite Anyway
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Today's Nutrition Checks Confirmation Modal */}
+      {isResetDayConfirmOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-in fade-in">
+          <div className="w-full max-w-sm rounded-2xl border border-amber-500/30 bg-[#14141a] p-5 shadow-2xl text-white">
+            <div className="flex items-center gap-2.5 text-[#eed891] mb-2">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/15">
+                <RotateCcw className="h-5 w-5 text-[#eed891]" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Reset Everything for Today?</h3>
+                <p className="text-[11px] text-zinc-400">{formattedTodayDate}</p>
+              </div>
+            </div>
+            <p className="text-xs text-zinc-300 mt-2 leading-relaxed">
+              This unchecks all meals, eaten foods, water glasses, and supplements across every routine (Daytime, Night, and Rest Day) and syncs the clean board to the cloud.
+            </p>
+            <p className="text-[11px] text-zinc-400 mt-1.5">
+              Your saved History reports, custom meals, and saved food options will stay completely safe.
+            </p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setIsResetDayConfirmOpen(false)}
+                className="flex-1 rounded-xl border border-white/10 bg-white/[0.04] py-2.5 text-xs font-semibold text-zinc-300 hover:bg-white/[0.08] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmResetDay}
+                className="flex-1 rounded-xl bg-[#d4b26f] hover:bg-[#e2c487] py-2.5 text-xs font-black uppercase text-black shadow-lg cursor-pointer transition active:scale-95"
+              >
+                Reset All Checks
               </button>
             </div>
           </div>

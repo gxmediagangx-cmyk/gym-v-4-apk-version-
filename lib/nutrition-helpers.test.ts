@@ -3,13 +3,19 @@ import assert from 'node:assert/strict';
 import { DEFAULT_MEAL_SYSTEMS } from './default-meals.ts';
 import {
   cloneDefaultMealSystems,
+  hasAnyMealSystemsProgress,
   hasLegacyNutritionDefaults,
+  hasMealSystemProgress,
   isStandardDefaultMealId,
+  NUTRITION_LAST_RESET_DATE_KEY,
   reconcileNutritionPlanDefaults,
+  resetAllMealSystemsChecks,
+  resetMealSystemChecks,
+  shouldAutoResetMealsForNewDay,
   STANDARD_DEFAULT_ROUTINE_IDS,
 } from './nutrition-helpers.ts';
-import { toLocalDateKey } from './export-ai.ts';
-import type { MealSystem } from './types.ts';
+import { generateNutritionReportText, toLocalDateKey } from './export-ai.ts';
+import type { CompletedNutritionLog, MealSystem } from './types.ts';
 
 test('DEFAULT_MEAL_SYSTEMS defines all 3 routines with 5 meals each and safe targets', () => {
   assert.equal(DEFAULT_MEAL_SYSTEMS.length, 3);
@@ -361,4 +367,240 @@ test('hasLegacyNutritionDefaults catches old backup/screenshot defaults and allo
   assert.equal(migratedDay.meals[0].selectedOptionId, 'opt-d1-a');
   assert.ok(migrated.systems.some((s) => s.id === 'routine-rest-day'));
 });
+
+test('hasMealSystemProgress and resetMealSystemChecks clear checks, water, supplements, and off-menu selections cleanly', () => {
+  const base = cloneDefaultMealSystems(DEFAULT_MEAL_SYSTEMS)[0];
+  assert.equal(hasMealSystemProgress(base), false);
+
+  // Water alone counts as progress
+  const waterOnly: MealSystem = { ...base, waterCount: 3 };
+  assert.equal(hasMealSystemProgress(waterOnly), true);
+
+  // Supplement alone counts as progress
+  const supOnly: MealSystem = {
+    ...base,
+    supplements: [{ id: 'sup-1', name: 'Creatine', taken: true }],
+  };
+  assert.equal(hasMealSystemProgress(supOnly), true);
+
+  // Build a heavily checked day with meal-level consumed, food-level consumed, and off-menu custom meal
+  const customFood = {
+    id: 'f-custom-999',
+    name: 'Shawarma sandwich',
+    portion: '1 large',
+    calories: 500,
+    protein: 28,
+    carbs: 45,
+    fats: 20,
+    consumed: true,
+  };
+  const customOpt = {
+    id: 'opt-custom-999',
+    title: 'Custom: Shawarma sandwich',
+    isCustom: true,
+    foods: [customFood],
+  };
+
+  const dirty: MealSystem = {
+    ...base,
+    waterCount: 9,
+    supplements: [{ id: 'sup-1', name: 'Vitamin D', taken: true }],
+    meals: base.meals.map((m, idx) => {
+      if (idx === 0) {
+        return {
+          ...m,
+          consumed: true,
+          foods: m.foods.map((f) => ({ ...f, consumed: true })),
+        };
+      }
+      if (idx === 1) {
+        return {
+          ...m,
+          consumed: true,
+          selectedOptionId: customOpt.id,
+          options: [...(m.options || []), customOpt],
+          foods: [customFood],
+        };
+      }
+      return m;
+    }),
+  };
+
+  const dirtySnapshot = JSON.stringify(dirty);
+  assert.equal(hasMealSystemProgress(dirty), true);
+
+  const reset = resetMealSystemChecks(dirty);
+
+  // Immutability check
+  assert.equal(JSON.stringify(dirty), dirtySnapshot);
+
+  // Reset assertions
+  assert.equal(hasMealSystemProgress(reset), false);
+  assert.equal(reset.waterCount, 0);
+  assert.equal(reset.supplements![0].taken, false);
+  assert.equal(reset.meals[0].consumed, false);
+  assert.ok(reset.meals[0].foods.every((f) => !f.consumed));
+
+  // Off-menu custom option reverts display to first standard option while preserving custom option unchecked
+  const meal2 = reset.meals[1];
+  const firstStandard = meal2.options!.find((o) => !o.isCustom && !o.id.startsWith('opt-custom-'))!;
+  assert.equal(meal2.consumed, false);
+  assert.equal(meal2.selectedOptionId, firstStandard.id);
+  assert.ok(meal2.options!.some((o) => o.id === customOpt.id));
+  assert.equal(meal2.options!.find((o) => o.id === customOpt.id)!.foods[0].consumed, false);
+  assert.deepEqual(
+    meal2.foods.map((f) => f.id),
+    firstStandard.foods.map((f) => f.id)
+  );
+  assert.ok(meal2.foods.every((f) => !f.consumed));
+
+  // Ensure a meal with NO standard options keeps its foods unchecked
+  const customOnlyMeal: MealSystem = {
+    ...base,
+    meals: [
+      {
+        id: 'm-custom-only',
+        name: 'Late Shake',
+        scheduledTime: 'Before bed',
+        order: 1,
+        consumed: true,
+        selectedOptionId: customOpt.id,
+        options: [customOpt],
+        foods: [{ ...customFood, consumed: true }],
+      },
+    ],
+  };
+  const customOnlyReset = resetMealSystemChecks(customOnlyMeal);
+  assert.equal(customOnlyReset.meals[0].consumed, false);
+  assert.equal(customOnlyReset.meals[0].foods[0].consumed, false);
+  assert.equal(customOnlyReset.meals[0].foods[0].name, 'Shawarma sandwich');
+
+  // Verify saved nutrition report still preserves everything even after live board is reset
+  const dateKey = '2026-12-22';
+  const savedLog: CompletedNutritionLog = {
+    id: `nutr-${dateKey}-1`,
+    date: dateKey,
+    completedAt: '2026-12-22T20:00:00Z',
+    systemId: dirty.id,
+    systemName: dirty.name,
+    routineName: dirty.name,
+    mealsCompletedCount: 2,
+    totalMealsCount: dirty.meals.length,
+    waterGlasses: 9,
+    waterTarget: dirty.waterTarget ?? 12,
+    supplements: [{ name: 'Vitamin D', taken: true }],
+    meals: [
+      {
+        mealId: dirty.meals[1].id,
+        mealName: dirty.meals[1].name,
+        scheduledTime: dirty.meals[1].scheduledTime,
+        completed: true,
+        selectedOptionTitle: customOpt.title,
+        foods: [{ foodId: customFood.id, name: customFood.name, portion: customFood.portion, consumed: true }],
+      },
+    ],
+  };
+  const reportText = generateNutritionReportText({
+    dateKey,
+    userName: 'Osama',
+    nutritionLogs: [savedLog],
+    currentMealSystem: reset,
+  });
+  assert.ok(reportText.includes('Day Completed & Saved (2/5 meals eaten)'));
+  assert.ok(reportText.includes('Shawarma sandwich'));
+  assert.ok(reportText.includes('Water: 9/12 glasses'));
+  assert.ok(reportText.includes('Taken: Vitamin D'));
+});
+
+test('shouldAutoResetMealsForNewDay only resets when a previous fitness day key differs from today', () => {
+  assert.equal(typeof NUTRITION_LAST_RESET_DATE_KEY, 'string');
+  assert.equal(shouldAutoResetMealsForNewDay(null, '2026-12-22'), false);
+  assert.equal(shouldAutoResetMealsForNewDay(undefined, '2026-12-22'), false);
+  assert.equal(shouldAutoResetMealsForNewDay('', '2026-12-22'), false);
+  assert.equal(shouldAutoResetMealsForNewDay('2026-12-22', '2026-12-22'), false);
+  assert.equal(shouldAutoResetMealsForNewDay('2026-12-21', '2026-12-22'), true);
+});
+
+test('hasAnyMealSystemsProgress and resetAllMealSystemsChecks reset all routines immutably', () => {
+  const cleanSystems = cloneDefaultMealSystems(DEFAULT_MEAL_SYSTEMS);
+  assert.equal(hasAnyMealSystemsProgress(cleanSystems), false);
+
+  const cleanResult = resetAllMealSystemsChecks(cleanSystems);
+  assert.equal(cleanResult.changed, false);
+  assert.equal(cleanResult.systems, cleanSystems);
+
+  const customOpt = {
+    id: 'opt-custom-koshary',
+    title: 'Custom: Koshary',
+    isCustom: true,
+    foods: [
+      {
+        id: 'f-custom-koshary',
+        name: 'Koshary bowl',
+        portion: '1 medium bowl',
+        calories: 520,
+        protein: 16,
+        carbs: 90,
+        fats: 10,
+        consumed: false,
+      },
+    ],
+  };
+
+  const dirtySystems = cleanSystems.map((sys, idx) => {
+    if (idx === 0) {
+      return {
+        ...sys,
+        waterCount: 7,
+        supplements: [{ id: 'sup-day', name: 'Creatine', taken: true }],
+        meals: sys.meals.map((m, mIdx) =>
+          mIdx === 0
+            ? { ...m, consumed: true, foods: m.foods.map((f) => ({ ...f, consumed: true })) }
+            : m
+        ),
+      };
+    }
+    if (idx === 1) {
+      // Only an active off-menu custom selection (unchecked) should still revert & mark changed
+      return {
+        ...sys,
+        meals: sys.meals.map((m, mIdx) =>
+          mIdx === 0
+            ? {
+                ...m,
+                selectedOptionId: customOpt.id,
+                options: [...(m.options || []), customOpt],
+                foods: [{ ...customOpt.foods[0] }],
+              }
+            : m
+        ),
+      };
+    }
+    return sys;
+  });
+
+  const beforeSnapshot = JSON.stringify(dirtySystems);
+  assert.equal(hasAnyMealSystemsProgress(dirtySystems), true);
+
+  const resetResult = resetAllMealSystemsChecks(dirtySystems);
+  assert.equal(resetResult.changed, true);
+  assert.equal(JSON.stringify(dirtySystems), beforeSnapshot, 'Input array must not be mutated');
+  assert.equal(hasAnyMealSystemsProgress(resetResult.systems), false);
+
+  // Routine 0 (daytime) cleared
+  assert.equal(resetResult.systems[0].waterCount, 0);
+  assert.equal(resetResult.systems[0].supplements![0].taken, false);
+  assert.equal(resetResult.systems[0].meals[0].consumed, false);
+  assert.ok(resetResult.systems[0].meals[0].foods.every((f) => !f.consumed));
+
+  // Routine 1 (night) reverted off-menu selection back to first standard option while preserving custom option
+  const nightMeal1 = resetResult.systems[1].meals[0];
+  const firstStandard = nightMeal1.options!.find((o) => !o.isCustom && !o.id.startsWith('opt-custom-'))!;
+  assert.equal(nightMeal1.selectedOptionId, firstStandard.id);
+  assert.ok(nightMeal1.options!.some((o) => o.id === customOpt.id));
+
+  // Routine 2 (rest) untouched reference
+  assert.equal(resetResult.systems[2], dirtySystems[2]);
+});
+
 

@@ -235,3 +235,106 @@ export function reconcileNutritionPlanDefaults(
 
   return { systems: nextSystems, changed: true };
 }
+
+/**
+ * Returns true if the active meal routine has any logged progress (checked meal,
+ * checked food, water > 0, or any supplement marked taken).
+ */
+export function hasMealSystemProgress(system: MealSystem): boolean {
+  if ((system.waterCount ?? 0) > 0) return true;
+  if ((system.supplements || []).some((s) => s.taken)) return true;
+  return system.meals.some(
+    (m) => Boolean(m.consumed) || m.foods.some((f) => Boolean(f.consumed))
+  );
+}
+
+/**
+ * Resets a meal routine's daily completion state after saving a report or manual reset.
+ * - Unchecks every meal (`consumed: false`), food item (`consumed: false`), and option food item.
+ * - Resets `waterCount` to 0 and marks all supplements `taken: false`.
+ * - If a meal currently has an off-menu custom option selected and at least one standard option
+ *   exists, switches the displayed selection back to the first standard option while keeping the
+ *   custom option preserved in `options` (unchecked) so no user-saved food options are deleted.
+ * - Never mutates the input system and preserves custom meals, notes, wake/sleep/weight.
+ */
+export function resetMealSystemChecks(system: MealSystem): MealSystem {
+  return {
+    ...system,
+    waterCount: 0,
+    supplements: (system.supplements || []).map((s) => ({ ...s, taken: false })),
+    meals: system.meals.map((m) => {
+      const resetOptions = m.options?.map((opt) => ({
+        ...opt,
+        foods: opt.foods.map((f) => ({ ...f, consumed: false })),
+      }));
+
+      const selectedOpt = resetOptions?.find((opt) => opt.id === m.selectedOptionId);
+      const firstStandardOpt = resetOptions?.find((opt) => !isCustomMealOption(opt));
+
+      if (selectedOpt && isCustomMealOption(selectedOpt) && firstStandardOpt) {
+        return {
+          ...m,
+          consumed: false,
+          selectedOptionId: firstStandardOpt.id,
+          options: resetOptions,
+          foods: firstStandardOpt.foods.map((f) => ({ ...f, consumed: false })),
+        };
+      }
+
+      return {
+        ...m,
+        consumed: false,
+        options: resetOptions,
+        foods: m.foods.map((f) => ({ ...f, consumed: false })),
+      };
+    }),
+  };
+}
+
+export const NUTRITION_LAST_RESET_DATE_KEY = 'osama_nutrition_last_reset_date';
+
+/**
+ * Returns true when the last recorded nutrition reset date belongs to a previous fitness day.
+ */
+export function shouldAutoResetMealsForNewDay(
+  lastDateKey: string | null | undefined,
+  todayDateKey: string
+): boolean {
+  if (!lastDateKey) return false;
+  return lastDateKey !== todayDateKey;
+}
+
+/**
+ * Returns true when any meal routine in the array has logged progress or an active off-menu selection.
+ */
+export function hasAnyMealSystemsProgress(systems: MealSystem[]): boolean {
+  return systems.some(hasMealSystemProgress);
+}
+
+/**
+ * Resets daily completion state across ALL meal routines (meals, foods, option foods,
+ * waterCount, supplements, and active off-menu custom selections).
+ * Returns `{ systems, changed }` without mutating untouched routines.
+ */
+export function resetAllMealSystemsChecks(systems: MealSystem[]): {
+  systems: MealSystem[];
+  changed: boolean;
+} {
+  let changed = false;
+  const nextSystems = systems.map((sys) => {
+    const hasSelectedCustom = sys.meals.some((m) => {
+      const selectedOpt = m.options?.find((opt) => opt.id === m.selectedOptionId);
+      const hasStandard = m.options?.some((opt) => !isCustomMealOption(opt));
+      return Boolean(selectedOpt && isCustomMealOption(selectedOpt) && hasStandard);
+    });
+    if (!hasMealSystemProgress(sys) && !hasSelectedCustom) {
+      return sys;
+    }
+    changed = true;
+    return resetMealSystemChecks(sys);
+  });
+
+  return { systems: changed ? nextSystems : systems, changed };
+}
+
+
