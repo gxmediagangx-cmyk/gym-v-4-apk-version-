@@ -57,10 +57,124 @@ import {
   resetAllMealSystemsChecks,
   shouldAutoResetMealsForNewDay,
 } from '@/lib/nutrition-helpers';
+import {
+  type AutoSaveBoxingDraft,
+  type AutoSaveDailyMetrics,
+  type AutoSaveWorkoutDraft,
+  buildAutoSavedBoxingLogsAndReset,
+  buildAutoSavedNutritionLog,
+  buildAutoSavedWorkoutLogsAndReset,
+  dedupeLogsByDate,
+  dedupeLogsById,
+  upsertLogByDate,
+  upsertLogById,
+} from '@/lib/auto-save-helpers';
 import { useFirebaseAuth } from '@/components/auth/FirebaseAuthProvider';
 import { useOnlineStatus } from '@/hooks/use-online';
 import { firebaseSync } from '@/lib/firebase-sync';
 import type { AppDataSnapshot, CloudSyncState } from '@/lib/firebase-sync-helpers';
+
+function readLocalDailyMetrics(dateKey: string): AutoSaveDailyMetrics {
+  if (typeof window === 'undefined' || !dateKey) return {};
+  try {
+    return {
+      wakeTime: localStorage.getItem(`osama_nutrition_wake_time_${dateKey}`) || undefined,
+      sleepTime: localStorage.getItem(`osama_nutrition_sleep_time_${dateKey}`) || undefined,
+      morningWeight: localStorage.getItem(`osama_nutrition_morning_weight_${dateKey}`) || undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function readLocalWorkoutDrafts(): Record<string, AutoSaveWorkoutDraft> {
+  if (typeof window === 'undefined') return {};
+  const drafts: Record<string, AutoSaveWorkoutDraft> = {};
+  try {
+    const startDayId = localStorage.getItem('osama_active_workout_start_day_id');
+    const startTime = localStorage.getItem('osama_active_workout_start_time') || undefined;
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith('osama_active_workout_draft_')) {
+        const dayId = k.slice('osama_active_workout_draft_'.length);
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          const parsed = JSON.parse(raw) as AutoSaveWorkoutDraft;
+          drafts[dayId] = { ...drafts[dayId], ...parsed };
+        }
+      } else if (k.startsWith('osama_active_workout_variant_')) {
+        const dayId = k.slice('osama_active_workout_variant_'.length);
+        const variant = localStorage.getItem(k);
+        if (variant === 'session1' || variant === 'session2') {
+          drafts[dayId] = { ...drafts[dayId], variant };
+        }
+      }
+    }
+
+    if (startDayId && startTime) {
+      drafts[startDayId] = { ...drafts[startDayId], startTime };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return drafts;
+}
+
+function readLocalBoxingDrafts(): Record<string, AutoSaveBoxingDraft> {
+  if (typeof window === 'undefined') return {};
+  const drafts: Record<string, AutoSaveBoxingDraft> = {};
+  try {
+    const startWorkoutId = localStorage.getItem('osama_active_boxing_start_workout_id');
+    const startTime = localStorage.getItem('osama_active_boxing_start_time') || undefined;
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith('osama_active_boxing_draft_')) {
+        const workoutId = k.slice('osama_active_boxing_draft_'.length);
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          const parsed = JSON.parse(raw) as AutoSaveBoxingDraft;
+          drafts[workoutId] = { ...drafts[workoutId], ...parsed };
+        }
+      }
+    }
+
+    if (startWorkoutId && startTime) {
+      drafts[startWorkoutId] = { ...drafts[startWorkoutId], startTime };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return drafts;
+}
+
+function clearStaleTrainingDraftKeys(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem('osama_routine_session_notes');
+    localStorage.removeItem('osama_active_workout_start_time');
+    localStorage.removeItem('osama_active_workout_start_day_id');
+    localStorage.removeItem('osama_active_boxing_start_time');
+    localStorage.removeItem('osama_active_boxing_start_workout_id');
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (
+        k &&
+        (k.startsWith('osama_active_workout_draft_') ||
+          k.startsWith('osama_active_boxing_draft_'))
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage cleanup errors
+  }
+}
 
 const ACTIVE_TAB_STORAGE_KEY = 'osama_active_tab';
 const NOTES_LAST_FITNESS_DATE_KEY = 'osama_notes_last_fitness_date';
@@ -103,11 +217,21 @@ export function GymApp() {
   // AI Export Quick Modal State
   const [isAIModalOpen, setIsAIModalOpen] = useState(false);
   const [copiedExportType, setCopiedExportType] = useState<'gym' | 'nutrition' | 'routines' | 'combined' | null>(null);
+  const [autoSaveNotice, setAutoSaveNotice] = useState<string | null>(null);
 
-  // Keep latest state in refs for overnight 5:00 AM rollover checks
+  // Keep latest state in refs for overnight 5:00 AM rollover checks & race-free deduplication
+  const settingsRef = React.useRef<AppSettings>(settings);
   const workoutSystemsRef = React.useRef<WorkoutSystem[]>(workoutSystems);
   const boxingWorkoutsRef = React.useRef<BoxingWorkout[]>(boxingWorkouts);
   const mealSystemsRef = React.useRef<MealSystem[]>(mealSystems);
+  const workoutLogsRef = React.useRef<CompletedSessionLog[]>(workoutLogs);
+  const boxingLogsRef = React.useRef<CompletedBoxingLog[]>(boxingLogs);
+  const nutritionLogsRef = React.useRef<CompletedNutritionLog[]>(nutritionLogs);
+  const routineLogsRef = React.useRef<CompletedRoutineLog[]>(routineLogs);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
 
   useEffect(() => {
     workoutSystemsRef.current = workoutSystems;
@@ -120,6 +244,28 @@ export function GymApp() {
   useEffect(() => {
     mealSystemsRef.current = mealSystems;
   }, [mealSystems]);
+
+  useEffect(() => {
+    workoutLogsRef.current = workoutLogs;
+  }, [workoutLogs]);
+
+  useEffect(() => {
+    boxingLogsRef.current = boxingLogs;
+  }, [boxingLogs]);
+
+  useEffect(() => {
+    nutritionLogsRef.current = nutritionLogs;
+  }, [nutritionLogs]);
+
+  useEffect(() => {
+    routineLogsRef.current = routineLogs;
+  }, [routineLogs]);
+
+  useEffect(() => {
+    if (!autoSaveNotice) return;
+    const t = setTimeout(() => setAutoSaveNotice(null), 9000);
+    return () => clearTimeout(t);
+  }, [autoSaveNotice]);
 
   // Persist active tab across mobile reloads/offline sessions
   useEffect(() => {
@@ -169,7 +315,30 @@ export function GymApp() {
             ? localStorage.getItem(NUTRITION_LAST_RESET_DATE_KEY) || lastDateKey
             : todayKey;
 
-        const mealRollover = shouldAutoResetMealsForNewDay(lastMealResetKey, todayKey)
+        let finalWorkoutLogs = dedupeLogsById(savedLogs);
+        let finalBoxingLogs = dedupeLogsById(savedBoxingLogs);
+        let finalNutritionLogs = dedupeLogsByDate(savedNutritionLogs);
+        const finalRoutineLogs = dedupeLogsByDate(savedRoutineLogs);
+        const autoSavedParts: string[] = [];
+
+        // 1. NUTRITION ROLLOVER: Auto-save yesterday's report BEFORE clearing checks
+        const shouldResetMeals = shouldAutoResetMealsForNewDay(lastMealResetKey, todayKey);
+        if (shouldResetMeals && lastMealResetKey) {
+          const autoNutrLog = buildAutoSavedNutritionLog({
+            mealSystems: savedMeals,
+            dateKey: lastMealResetKey,
+            existingLogs: finalNutritionLogs,
+            metrics: readLocalDailyMetrics(lastMealResetKey),
+          });
+          if (autoNutrLog) {
+            finalNutritionLogs = upsertLogByDate(finalNutritionLogs, autoNutrLog);
+            await localDb.saveNutritionLogs(finalNutritionLogs);
+            void firebaseSync.syncNutritionLogImmediate(autoNutrLog);
+            autoSavedParts.push('Nutrition');
+          }
+        }
+
+        const mealRollover = shouldResetMeals
           ? resetAllMealSystemsChecks(savedMeals)
           : { systems: savedMeals, changed: false };
         const finalMeals = mealRollover.systems;
@@ -192,13 +361,67 @@ export function GymApp() {
         let finalWorkouts = savedWorkouts;
         let finalBoxing = savedBoxingWorkouts;
 
-        if (rolled.workoutsChanged) {
-          finalWorkouts = rolled.workoutSystems;
+        // 2. GYM & BOXING ROLLOVER: Read drafts & auto-save unfinished sessions BEFORE clearing notes/drafts
+        const workoutDrafts = rolled.shouldClearDrafts ? readLocalWorkoutDrafts() : {};
+        const boxingDrafts = rolled.shouldClearDrafts ? readLocalBoxingDrafts() : {};
+
+        if (rolled.shouldClearDrafts && lastDateKey) {
+          const workoutRoll = buildAutoSavedWorkoutLogsAndReset({
+            workoutSystems: savedWorkouts,
+            dateKey: lastDateKey,
+            existingLogs: finalWorkoutLogs,
+            draftsByDayId: workoutDrafts,
+          });
+          if (workoutRoll.autoLogs.length > 0) {
+            for (const log of workoutRoll.autoLogs) {
+              finalWorkoutLogs = upsertLogById(finalWorkoutLogs, log);
+              void firebaseSync.syncWorkoutLogImmediate(log);
+            }
+            await localDb.saveWorkoutLogs(finalWorkoutLogs);
+            autoSavedParts.push('Gym');
+          }
+          if (workoutRoll.changed) {
+            finalWorkouts = workoutRoll.workoutSystems;
+          }
+
+          const boxingRoll = buildAutoSavedBoxingLogsAndReset({
+            boxingWorkouts: savedBoxingWorkouts,
+            dateKey: lastDateKey,
+            existingLogs: finalBoxingLogs,
+            draftsByWorkoutId: boxingDrafts,
+            weightUnit: savedSettings.weightUnit || 'kg',
+          });
+          if (boxingRoll.autoLogs.length > 0) {
+            for (const log of boxingRoll.autoLogs) {
+              finalBoxingLogs = upsertLogById(finalBoxingLogs, log);
+              void firebaseSync.syncBoxingLogImmediate(log);
+            }
+            await localDb.saveBoxingLogs(finalBoxingLogs);
+            autoSavedParts.push('Boxing');
+          }
+          if (boxingRoll.changed) {
+            finalBoxing = boxingRoll.boxingWorkouts;
+          }
+        }
+
+        // Apply temporary notes rollover on top of any auto-saved reset state
+        const notesAfterSave = rolled.shouldClearDrafts
+          ? rolloverTemporaryNotesForNewDay({
+              workoutSystems: finalWorkouts,
+              boxingWorkouts: finalBoxing,
+              dailyRoutines: rolled.dailyRoutines,
+              lastDateKey,
+              todayDateKey: todayKey,
+            })
+          : rolled;
+
+        if (notesAfterSave.workoutsChanged || finalWorkouts !== savedWorkouts) {
+          finalWorkouts = notesAfterSave.workoutSystems;
           await localDb.saveWorkoutSystems(finalWorkouts);
           firebaseSync.queueWorkoutSystemsSync(finalWorkouts);
         }
-        if (rolled.boxingChanged) {
-          finalBoxing = rolled.boxingWorkouts;
+        if (notesAfterSave.boxingChanged || finalBoxing !== savedBoxingWorkouts) {
+          finalBoxing = notesAfterSave.boxingWorkouts;
           await localDb.saveBoxingWorkouts(finalBoxing);
           firebaseSync.queueBoxingWorkoutsSync(finalBoxing);
         }
@@ -209,19 +432,7 @@ export function GymApp() {
         if (typeof window !== 'undefined') {
           try {
             if (rolled.shouldClearDrafts) {
-              localStorage.removeItem('osama_routine_session_notes');
-              const draftKeysToRemove: string[] = [];
-              for (let i = 0; i < localStorage.length; i++) {
-                const k = localStorage.key(i);
-                if (
-                  k &&
-                  (k.startsWith('osama_active_workout_draft_') ||
-                    k.startsWith('osama_active_boxing_draft_'))
-                ) {
-                  draftKeysToRemove.push(k);
-                }
-              }
-              draftKeysToRemove.forEach((k) => localStorage.removeItem(k));
+              clearStaleTrainingDraftKeys();
             }
             localStorage.setItem(NOTES_LAST_FITNESS_DATE_KEY, rolled.nextLastDateKey);
             localStorage.setItem(NUTRITION_LAST_RESET_DATE_KEY, todayKey);
@@ -238,17 +449,30 @@ export function GymApp() {
         const todayKeyForGrip = getTodayDateKey();
         const initialGripReps = await localDb.loadHandGripReps(todayKeyForGrip);
 
+        workoutLogsRef.current = finalWorkoutLogs;
+        boxingLogsRef.current = finalBoxingLogs;
+        nutritionLogsRef.current = finalNutritionLogs;
+        routineLogsRef.current = finalRoutineLogs;
+
         setSettings(savedSettings);
         setWorkoutSystems(finalWorkouts);
         setMealSystems(finalMeals);
         setWalkingSessions(savedWalks);
-        setWorkoutLogs(savedLogs);
+        setWorkoutLogs(finalWorkoutLogs);
         setBoxingWorkouts(finalBoxing);
-        setBoxingLogs(savedBoxingLogs);
-        setNutritionLogs(savedNutritionLogs);
-        setRoutineLogs(savedRoutineLogs);
+        setBoxingLogs(finalBoxingLogs);
+        setNutritionLogs(finalNutritionLogs);
+        setRoutineLogs(finalRoutineLogs);
         setLiveRoutines(rolled.dailyRoutines);
         setLiveHandGripReps(initialGripReps);
+
+        if (autoSavedParts.length > 0) {
+          const label =
+            autoSavedParts.length === 1
+              ? autoSavedParts[0]
+              : `${autoSavedParts.slice(0, -1).join(', ')} & ${autoSavedParts[autoSavedParts.length - 1]}`;
+          setAutoSaveNotice(`Saved yesterday's ${label} report automatically before the 5:00 AM reset.`);
+        }
 
         // Request browser persistent storage lock to protect against phone storage cleaners
         localDb.requestPersistentStorage();
@@ -276,20 +500,89 @@ export function GymApp() {
         if (lastKey === todayKey) return;
 
         const curRoutines = await localDb.loadDailyRoutines();
-        const rolled = rolloverTemporaryNotesForNewDay({
+        const autoSavedParts: string[] = [];
+
+        // 1. Auto-save yesterday's Nutrition report BEFORE resetting meals
+        const autoNutrLog = buildAutoSavedNutritionLog({
+          mealSystems: mealSystemsRef.current,
+          dateKey: lastKey,
+          existingLogs: nutritionLogsRef.current,
+          metrics: readLocalDailyMetrics(lastKey),
+        });
+        if (autoNutrLog) {
+          const nextNutritionLogs = upsertLogByDate(nutritionLogsRef.current, autoNutrLog);
+          nutritionLogsRef.current = nextNutritionLogs;
+          setNutritionLogs(nextNutritionLogs);
+          await localDb.saveNutritionLogs(nextNutritionLogs);
+          void firebaseSync.syncNutritionLogImmediate(autoNutrLog);
+          autoSavedParts.push('Nutrition');
+        }
+
+        const mealReset = resetAllMealSystemsChecks(mealSystemsRef.current);
+        if (mealReset.changed) {
+          mealSystemsRef.current = mealReset.systems;
+          setMealSystems(mealReset.systems);
+          await localDb.saveMealSystems(mealReset.systems);
+          void firebaseSync.syncMealSystemsImmediate(mealReset.systems);
+        }
+
+        // 2. Auto-save unfinished Gym & Boxing sessions BEFORE clearing notes/drafts
+        const workoutDrafts = readLocalWorkoutDrafts();
+        const boxingDrafts = readLocalBoxingDrafts();
+
+        const workoutRoll = buildAutoSavedWorkoutLogsAndReset({
           workoutSystems: workoutSystemsRef.current,
+          dateKey: lastKey,
+          existingLogs: workoutLogsRef.current,
+          draftsByDayId: workoutDrafts,
+        });
+        if (workoutRoll.autoLogs.length > 0) {
+          let nextWorkoutLogs = workoutLogsRef.current;
+          for (const log of workoutRoll.autoLogs) {
+            nextWorkoutLogs = upsertLogById(nextWorkoutLogs, log);
+            void firebaseSync.syncWorkoutLogImmediate(log);
+          }
+          workoutLogsRef.current = nextWorkoutLogs;
+          setWorkoutLogs(nextWorkoutLogs);
+          await localDb.saveWorkoutLogs(nextWorkoutLogs);
+          autoSavedParts.push('Gym');
+        }
+
+        const boxingRoll = buildAutoSavedBoxingLogsAndReset({
           boxingWorkouts: boxingWorkoutsRef.current,
+          dateKey: lastKey,
+          existingLogs: boxingLogsRef.current,
+          draftsByWorkoutId: boxingDrafts,
+          weightUnit: settingsRef.current.weightUnit || 'kg',
+        });
+        if (boxingRoll.autoLogs.length > 0) {
+          let nextBoxingLogs = boxingLogsRef.current;
+          for (const log of boxingRoll.autoLogs) {
+            nextBoxingLogs = upsertLogById(nextBoxingLogs, log);
+            void firebaseSync.syncBoxingLogImmediate(log);
+          }
+          boxingLogsRef.current = nextBoxingLogs;
+          setBoxingLogs(nextBoxingLogs);
+          await localDb.saveBoxingLogs(nextBoxingLogs);
+          autoSavedParts.push('Boxing');
+        }
+
+        const rolled = rolloverTemporaryNotesForNewDay({
+          workoutSystems: workoutRoll.workoutSystems,
+          boxingWorkouts: boxingRoll.boxingWorkouts,
           dailyRoutines: curRoutines,
           lastDateKey: lastKey,
           todayDateKey: todayKey,
         });
 
-        if (rolled.workoutsChanged) {
+        if (rolled.workoutsChanged || workoutRoll.changed) {
+          workoutSystemsRef.current = rolled.workoutSystems;
           setWorkoutSystems(rolled.workoutSystems);
           await localDb.saveWorkoutSystems(rolled.workoutSystems);
           firebaseSync.queueWorkoutSystemsSync(rolled.workoutSystems);
         }
-        if (rolled.boxingChanged) {
+        if (rolled.boxingChanged || boxingRoll.changed) {
+          boxingWorkoutsRef.current = rolled.boxingWorkouts;
           setBoxingWorkouts(rolled.boxingWorkouts);
           await localDb.saveBoxingWorkouts(rolled.boxingWorkouts);
           firebaseSync.queueBoxingWorkoutsSync(rolled.boxingWorkouts);
@@ -299,17 +592,19 @@ export function GymApp() {
           firebaseSync.queueDailyRoutinesSync(rolled.dailyRoutines);
           setSyncRevision((prev) => prev + 1);
         }
-        const mealReset = resetAllMealSystemsChecks(mealSystemsRef.current);
-        if (mealReset.changed) {
-          setMealSystems(mealReset.systems);
-          await localDb.saveMealSystems(mealReset.systems);
-          void firebaseSync.syncMealSystemsImmediate(mealReset.systems);
-        }
         if (rolled.shouldClearDrafts) {
-          localStorage.removeItem('osama_routine_session_notes');
+          clearStaleTrainingDraftKeys();
         }
         localStorage.setItem(NOTES_LAST_FITNESS_DATE_KEY, todayKey);
         localStorage.setItem(NUTRITION_LAST_RESET_DATE_KEY, todayKey);
+
+        if (autoSavedParts.length > 0) {
+          const label =
+            autoSavedParts.length === 1
+              ? autoSavedParts[0]
+              : `${autoSavedParts.slice(0, -1).join(', ')} & ${autoSavedParts[autoSavedParts.length - 1]}`;
+          setAutoSaveNotice(`Saved yesterday's ${label} report automatically before the 5:00 AM reset.`);
+        }
       } catch (e) {
         console.warn('Note rollover check skipped:', e);
       }
@@ -424,67 +719,74 @@ export function GymApp() {
   };
 
   const handleSaveSessionLog = (log: CompletedSessionLog) => {
-    const updated = [log, ...workoutLogs];
+    const updated = upsertLogById(workoutLogsRef.current, log);
+    workoutLogsRef.current = updated;
     setWorkoutLogs(updated);
     localDb.saveWorkoutLogs(updated);
     void firebaseSync.syncWorkoutLogImmediate(log);
   };
 
   const handleDeleteLog = (logId: string) => {
-    const updated = workoutLogs.filter((l) => l.id !== logId);
+    const updated = workoutLogsRef.current.filter((l) => l.id !== logId);
+    workoutLogsRef.current = updated;
     setWorkoutLogs(updated);
     localDb.saveWorkoutLogs(updated);
     void firebaseSync.deleteWorkoutLogImmediate(logId);
   };
 
   const handleUpdateBoxingWorkouts = (newBoxing: BoxingWorkout[]) => {
+    boxingWorkoutsRef.current = newBoxing;
     setBoxingWorkouts(newBoxing);
     localDb.saveBoxingWorkouts(newBoxing);
     firebaseSync.queueBoxingWorkoutsSync(newBoxing);
   };
 
   const handleSaveBoxingLog = (log: CompletedBoxingLog) => {
-    const updated = [log, ...boxingLogs];
+    const updated = upsertLogById(boxingLogsRef.current, log);
+    boxingLogsRef.current = updated;
     setBoxingLogs(updated);
     localDb.saveBoxingLogs(updated);
     void firebaseSync.syncBoxingLogImmediate(log);
   };
 
   const handleDeleteBoxingLog = (logId: string) => {
-    const updated = boxingLogs.filter((l) => l.id !== logId);
+    const updated = boxingLogsRef.current.filter((l) => l.id !== logId);
+    boxingLogsRef.current = updated;
     setBoxingLogs(updated);
     localDb.saveBoxingLogs(updated);
     void firebaseSync.deleteBoxingLogImmediate(logId);
   };
 
   const handleSaveNutritionLog = (log: CompletedNutritionLog) => {
-    // Replace if same date already exists so finishing today updates today's entry cleanly
-    const filtered = nutritionLogs.filter((n) => n.date !== log.date);
-    const updated = [log, ...filtered];
+    // Replace if same date already exists so finishing today updates today's entry cleanly with zero duplicates
+    const updated = upsertLogByDate(nutritionLogsRef.current, log);
+    nutritionLogsRef.current = updated;
     setNutritionLogs(updated);
     localDb.saveNutritionLogs(updated);
     void firebaseSync.syncNutritionLogImmediate(log);
   };
 
   const handleDeleteNutritionLog = (logId: string) => {
-    const target = nutritionLogs.find((n) => n.id === logId);
-    const updated = nutritionLogs.filter((n) => n.id !== logId);
+    const target = nutritionLogsRef.current.find((n) => n.id === logId);
+    const updated = nutritionLogsRef.current.filter((n) => n.id !== logId);
+    nutritionLogsRef.current = updated;
     setNutritionLogs(updated);
     localDb.saveNutritionLogs(updated);
     void firebaseSync.deleteNutritionLogImmediate(target?.date || logId);
   };
 
   const handleSaveRoutineLog = (log: CompletedRoutineLog) => {
-    const filtered = routineLogs.filter((r) => r.date !== log.date);
-    const updated = [log, ...filtered];
+    const updated = upsertLogByDate(routineLogsRef.current, log);
+    routineLogsRef.current = updated;
     setRoutineLogs(updated);
     localDb.saveRoutineLogs(updated);
     void firebaseSync.syncRoutineLogImmediate(log);
   };
 
   const handleDeleteRoutineLog = (logId: string) => {
-    const target = routineLogs.find((r) => r.id === logId);
-    const updated = routineLogs.filter((r) => r.id !== logId);
+    const target = routineLogsRef.current.find((r) => r.id === logId);
+    const updated = routineLogsRef.current.filter((r) => r.id !== logId);
+    routineLogsRef.current = updated;
     setRoutineLogs(updated);
     localDb.saveRoutineLogs(updated);
     void firebaseSync.deleteRoutineLogImmediate(target?.date || logId);
@@ -761,6 +1063,25 @@ export function GymApp() {
             ) : null}
           </div>
         )}
+
+      {autoSaveNotice && (
+        <div className="mx-auto w-full max-w-[430px] px-3.5 pt-2">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-3 py-2 text-[11px] font-bold text-emerald-200">
+            <div className="flex items-center gap-2 min-w-0">
+              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="leading-snug">{autoSaveNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAutoSaveNotice(null)}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-emerald-200/80 hover:text-white hover:bg-white/10 transition cursor-pointer"
+              aria-label="Dismiss auto-save notice"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main View Area - Persistent Tab Views (Never unmounted so active workouts, timers, and notes are 100% preserved) */}
       <main className="mx-auto w-full max-w-[430px] flex-1 px-3.5 pt-3.5">

@@ -52,6 +52,15 @@ import {
   resetMealSystemChecks,
 } from './nutrition-helpers';
 import {
+  buildAutoSavedBoxingLogsAndReset,
+  buildAutoSavedNutritionLog,
+  buildAutoSavedWorkoutLogsAndReset,
+  dedupeLogsByDate,
+  dedupeLogsById,
+  upsertLogByDate,
+  upsertLogById,
+} from './auto-save-helpers';
+import {
   REMOVED_BOXING_TEMPLATE_ID,
   REMOVED_SAMPLE_BOXING_LOG_ID,
   SPEED_BOXING_WORKOUT_ID,
@@ -718,15 +727,31 @@ class CloudSyncEngine {
   private async resetStaleCloudMealSystemsIfNeeded(
     uid: string,
     systems: MealSystem[],
-    updatedAtMap: Record<string, string>
-  ): Promise<MealSystem[]> {
+    updatedAtMap: Record<string, string>,
+    existingNutritionLogs: CompletedNutritionLog[] = [],
+    dailyStates?: Record<string, DailyStatePayload>
+  ): Promise<{
+    mealSystems: MealSystem[];
+    nutritionLogs: CompletedNutritionLog[];
+    autoSavedCount: number;
+  }> {
     const todayKey = getTodayDateKey();
     let anyReset = false;
+    let nextNutritionLogs = dedupeLogsByDate(existingNutritionLogs);
+    const newlyAutoSaved: CompletedNutritionLog[] = [];
+    const staleByDate = new Map<string, MealSystem[]>();
 
     const nextSystems = systems.map((sys) => {
       const updatedIso = updatedAtMap[toSafeFirestoreDocId(sys.id)] || updatedAtMap[sys.id];
-      const isFromPreviousDay = Boolean(updatedIso && toLocalDateKey(updatedIso) < todayKey);
+      const prevDateKey = updatedIso ? toLocalDateKey(updatedIso) : '';
+      const isFromPreviousDay = Boolean(prevDateKey && prevDateKey < todayKey);
       if (!isFromPreviousDay) return sys;
+
+      if (hasMealSystemProgress(sys)) {
+        const list = staleByDate.get(prevDateKey) || [];
+        list.push(sys);
+        staleByDate.set(prevDateKey, list);
+      }
 
       const hasSelectedCustom = sys.meals.some((m) => {
         const selectedOpt = m.options?.find((opt) => opt.id === m.selectedOptionId);
@@ -742,6 +767,41 @@ class CloudSyncEngine {
       anyReset = true;
       return resetMealSystemChecks(sys);
     });
+
+    // Save previous-day nutrition reports BEFORE overwriting cloud meal systems with reset state
+    for (const [prevDateKey, systemsForDate] of Array.from(staleByDate.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0])
+    )) {
+      const cloudState = dailyStates?.[prevDateKey];
+      const localState = this.readLocalDailyState(prevDateKey);
+      const autoLog = buildAutoSavedNutritionLog({
+        mealSystems: systemsForDate,
+        dateKey: prevDateKey,
+        existingLogs: nextNutritionLogs,
+        metrics: {
+          wakeTime: cloudState?.wakeTime || localState.wakeTime,
+          sleepTime: cloudState?.sleepTime || localState.sleepTime,
+          morningWeight: cloudState?.morningWeight || localState.morningWeight,
+        },
+      });
+      if (autoLog) {
+        nextNutritionLogs = upsertLogByDate(nextNutritionLogs, autoLog);
+        newlyAutoSaved.push(autoLog);
+      }
+    }
+
+    for (const autoLog of newlyAutoSaved) {
+      try {
+        await this.upsertDoc(
+          uid,
+          'nutritionLogs',
+          autoLog.date,
+          autoLog as unknown as Record<string, unknown>
+        );
+      } catch (err) {
+        console.warn('Could not push auto-saved nutrition report yet:', autoLog.date, err);
+      }
+    }
 
     if (anyReset) {
       for (const sys of nextSystems) {
@@ -764,7 +824,175 @@ class CloudSyncEngine {
       }
     }
 
-    return anyReset ? nextSystems : systems;
+    return {
+      mealSystems: anyReset ? nextSystems : systems,
+      nutritionLogs: nextNutritionLogs,
+      autoSavedCount: newlyAutoSaved.length,
+    };
+  }
+
+  private async resetStaleCloudWorkoutsIfNeeded(
+    uid: string,
+    systems: WorkoutSystem[],
+    updatedAtMap: Record<string, string>,
+    existingWorkoutLogs: CompletedSessionLog[] = []
+  ): Promise<{
+    workoutSystems: WorkoutSystem[];
+    workoutLogs: CompletedSessionLog[];
+    autoSavedCount: number;
+  }> {
+    const todayKey = getTodayDateKey();
+    const staleIdsByDate = new Map<string, Set<string>>();
+
+    for (const sys of systems) {
+      const updatedIso = updatedAtMap[toSafeFirestoreDocId(sys.id)] || updatedAtMap[sys.id];
+      const prevDateKey = updatedIso ? toLocalDateKey(updatedIso) : '';
+      if (!prevDateKey || prevDateKey >= todayKey) continue;
+      const set = staleIdsByDate.get(prevDateKey) || new Set<string>();
+      set.add(sys.id);
+      staleIdsByDate.set(prevDateKey, set);
+    }
+
+    if (staleIdsByDate.size === 0) {
+      return {
+        workoutSystems: systems,
+        workoutLogs: dedupeLogsById(existingWorkoutLogs),
+        autoSavedCount: 0,
+      };
+    }
+
+    let nextSystems = systems;
+    let nextLogs = dedupeLogsById(existingWorkoutLogs);
+    const newlyAutoSaved: CompletedSessionLog[] = [];
+    const changedSystemIds = new Set<string>();
+
+    for (const [prevDateKey, onlySystemIds] of Array.from(staleIdsByDate.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0])
+    )) {
+      const res = buildAutoSavedWorkoutLogsAndReset({
+        workoutSystems: nextSystems,
+        dateKey: prevDateKey,
+        existingLogs: nextLogs,
+        onlySystemIds,
+      });
+      if (res.changed) {
+        res.workoutSystems.forEach((sys, idx) => {
+          if (sys !== nextSystems[idx]) changedSystemIds.add(sys.id);
+        });
+        nextSystems = res.workoutSystems;
+      }
+      for (const log of res.autoLogs) {
+        nextLogs = upsertLogById(nextLogs, log);
+        newlyAutoSaved.push(log);
+      }
+    }
+
+    for (const log of newlyAutoSaved) {
+      try {
+        await this.upsertDoc(uid, 'workoutLogs', log.id, log as unknown as Record<string, unknown>);
+      } catch (err) {
+        console.warn('Could not push auto-saved workout log yet:', log.id, err);
+      }
+    }
+
+    for (const sysId of Array.from(changedSystemIds)) {
+      const sys = nextSystems.find((s) => s.id === sysId);
+      if (!sys) continue;
+      try {
+        await this.upsertDoc(uid, 'workoutSystems', sys.id, this.toWorkoutSystemPayload(sys));
+      } catch (err) {
+        console.warn('Could not push daily-reset workout system yet:', sys.id, err);
+      }
+    }
+
+    return {
+      workoutSystems: nextSystems,
+      workoutLogs: nextLogs,
+      autoSavedCount: newlyAutoSaved.length,
+    };
+  }
+
+  private async resetStaleCloudBoxingIfNeeded(
+    uid: string,
+    workouts: BoxingWorkout[],
+    updatedAtMap: Record<string, string>,
+    existingBoxingLogs: CompletedBoxingLog[] = [],
+    weightUnit = 'kg'
+  ): Promise<{
+    boxingWorkouts: BoxingWorkout[];
+    boxingLogs: CompletedBoxingLog[];
+    autoSavedCount: number;
+  }> {
+    const todayKey = getTodayDateKey();
+    const staleIdsByDate = new Map<string, Set<string>>();
+
+    for (const workout of workouts) {
+      const updatedIso = updatedAtMap[toSafeFirestoreDocId(workout.id)] || updatedAtMap[workout.id];
+      const prevDateKey = updatedIso ? toLocalDateKey(updatedIso) : '';
+      if (!prevDateKey || prevDateKey >= todayKey) continue;
+      const set = staleIdsByDate.get(prevDateKey) || new Set<string>();
+      set.add(workout.id);
+      staleIdsByDate.set(prevDateKey, set);
+    }
+
+    if (staleIdsByDate.size === 0) {
+      return {
+        boxingWorkouts: workouts,
+        boxingLogs: dedupeLogsById(existingBoxingLogs),
+        autoSavedCount: 0,
+      };
+    }
+
+    let nextWorkouts = workouts;
+    let nextLogs = dedupeLogsById(existingBoxingLogs);
+    const newlyAutoSaved: CompletedBoxingLog[] = [];
+    const changedWorkoutIds = new Set<string>();
+
+    for (const [prevDateKey, onlyWorkoutIds] of Array.from(staleIdsByDate.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0])
+    )) {
+      const res = buildAutoSavedBoxingLogsAndReset({
+        boxingWorkouts: nextWorkouts,
+        dateKey: prevDateKey,
+        existingLogs: nextLogs,
+        weightUnit,
+        onlyWorkoutIds,
+      });
+      if (res.changed) {
+        res.boxingWorkouts.forEach((w, idx) => {
+          if (w !== nextWorkouts[idx]) changedWorkoutIds.add(w.id);
+        });
+        nextWorkouts = res.boxingWorkouts;
+      }
+      for (const log of res.autoLogs) {
+        nextLogs = upsertLogById(nextLogs, log);
+        newlyAutoSaved.push(log);
+      }
+    }
+
+    for (const log of newlyAutoSaved) {
+      try {
+        await this.upsertDoc(uid, 'boxingLogs', log.id, log as unknown as Record<string, unknown>);
+      } catch (err) {
+        console.warn('Could not push auto-saved boxing log yet:', log.id, err);
+      }
+    }
+
+    for (const workoutId of Array.from(changedWorkoutIds)) {
+      const w = nextWorkouts.find((x) => x.id === workoutId);
+      if (!w) continue;
+      try {
+        await this.upsertDoc(uid, 'boxingWorkouts', w.id, w as unknown as Record<string, unknown>);
+      } catch (err) {
+        console.warn('Could not push daily-reset boxing workout yet:', w.id, err);
+      }
+    }
+
+    return {
+      boxingWorkouts: nextWorkouts,
+      boxingLogs: nextLogs,
+      autoSavedCount: newlyAutoSaved.length,
+    };
   }
 
   private async executePendingItem(uid: string, item: PendingSyncItem): Promise<void> {
@@ -786,8 +1014,32 @@ class CloudSyncEngine {
         const rawSystems =
           (item.payload as MealSystem[] | undefined) ?? (await localDb.loadMealSystems());
         const todayKey = getTodayDateKey();
-        const queuedFromPrevDay =
-          item.queuedAt > 0 && toLocalDateKey(new Date(item.queuedAt).toISOString()) < todayKey;
+        const prevDateKey =
+          item.queuedAt > 0 ? toLocalDateKey(new Date(item.queuedAt).toISOString()) : '';
+        const queuedFromPrevDay = Boolean(prevDateKey && prevDateKey < todayKey);
+        if (queuedFromPrevDay) {
+          const existingLogs = await localDb.loadNutritionLogs();
+          const localState = this.readLocalDailyState(prevDateKey);
+          const autoLog = buildAutoSavedNutritionLog({
+            mealSystems: rawSystems,
+            dateKey: prevDateKey,
+            existingLogs,
+            metrics: {
+              wakeTime: localState.wakeTime,
+              sleepTime: localState.sleepTime,
+              morningWeight: localState.morningWeight,
+            },
+          });
+          if (autoLog) {
+            await this.upsertDoc(
+              uid,
+              'nutritionLogs',
+              autoLog.date,
+              autoLog as unknown as Record<string, unknown>
+            );
+            await localDb.saveNutritionLogs(upsertLogByDate(existingLogs, autoLog));
+          }
+        }
         const systems = queuedFromPrevDay
           ? resetAllMealSystemsChecks(rawSystems).systems
           : rawSystems;
@@ -1133,9 +1385,19 @@ class CloudSyncEngine {
     cloudHasData: boolean;
     snapshot: Partial<AppDataSnapshot>;
     mealSystemsUpdatedAt: Record<string, string>;
+    workoutSystemsUpdatedAt: Record<string, string>;
+    boxingWorkoutsUpdatedAt: Record<string, string>;
   }> {
     const db = getFirebaseDb();
-    if (!db) return { cloudHasData: false, snapshot: {}, mealSystemsUpdatedAt: {} };
+    if (!db) {
+      return {
+        cloudHasData: false,
+        snapshot: {},
+        mealSystemsUpdatedAt: {},
+        workoutSystemsUpdatedAt: {},
+        boxingWorkoutsUpdatedAt: {},
+      };
+    }
 
     const [
       settingsDocs,
@@ -1176,11 +1438,19 @@ class CloudSyncEngine {
       walkingDocs.length > 0;
 
     if (!cloudHasData) {
-      return { cloudHasData: false, snapshot: {}, mealSystemsUpdatedAt: {} };
+      return {
+        cloudHasData: false,
+        snapshot: {},
+        mealSystemsUpdatedAt: {},
+        workoutSystemsUpdatedAt: {},
+        boxingWorkoutsUpdatedAt: {},
+      };
     }
 
     const snapshot: Partial<AppDataSnapshot> = {};
     const mealSystemsUpdatedAt: Record<string, string> = {};
+    const workoutSystemsUpdatedAt: Record<string, string> = {};
+    const boxingWorkoutsUpdatedAt: Record<string, string> = {};
 
     if (settingsDocs.length > 0) {
       const cleaned = this.stripServerFields(settingsDocs[0]) as Record<string, unknown>;
@@ -1190,6 +1460,10 @@ class CloudSyncEngine {
 
     if (workoutSystemDocs.length > 0) {
       snapshot.workoutSystems = workoutSystemDocs.map((d) => {
+        const updatedIso = this.extractTimestampIso(d.updatedAt);
+        if (updatedIso) {
+          workoutSystemsUpdatedAt[d.docId] = updatedIso;
+        }
         const cleaned = this.stripServerFields(d) as Record<string, unknown>;
         const systemCreatedAt =
           typeof cleaned.systemCreatedAt === 'string'
@@ -1223,9 +1497,13 @@ class CloudSyncEngine {
     }
 
     if (boxingWorkoutDocs.length > 0) {
-      snapshot.boxingWorkouts = boxingWorkoutDocs.map(
-        (d) => this.stripServerFields(d) as unknown as BoxingWorkout
-      );
+      snapshot.boxingWorkouts = boxingWorkoutDocs.map((d) => {
+        const updatedIso = this.extractTimestampIso(d.updatedAt);
+        if (updatedIso) {
+          boxingWorkoutsUpdatedAt[d.docId] = updatedIso;
+        }
+        return this.stripServerFields(d) as unknown as BoxingWorkout;
+      });
     }
 
     if (dailyRoutineDocs.length > 0) {
@@ -1245,27 +1523,35 @@ class CloudSyncEngine {
     }
 
     if (workoutLogDocs.length > 0) {
-      snapshot.workoutLogs = workoutLogDocs
-        .map((d) => this.stripServerFields(d) as unknown as CompletedSessionLog)
-        .sort((a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime());
+      snapshot.workoutLogs = dedupeLogsById(
+        workoutLogDocs
+          .map((d) => this.stripServerFields(d) as unknown as CompletedSessionLog)
+          .sort((a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime())
+      );
     }
 
     if (boxingLogDocs.length > 0) {
-      snapshot.boxingLogs = boxingLogDocs
-        .map((d) => this.stripServerFields(d) as unknown as CompletedBoxingLog)
-        .sort((a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime());
+      snapshot.boxingLogs = dedupeLogsById(
+        boxingLogDocs
+          .map((d) => this.stripServerFields(d) as unknown as CompletedBoxingLog)
+          .sort((a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime())
+      );
     }
 
     if (nutritionLogDocs.length > 0) {
-      snapshot.nutritionLogs = nutritionLogDocs
-        .map((d) => this.stripServerFields(d) as unknown as CompletedNutritionLog)
-        .sort((a, b) => b.date.localeCompare(a.date));
+      snapshot.nutritionLogs = dedupeLogsByDate(
+        nutritionLogDocs
+          .map((d) => this.stripServerFields(d) as unknown as CompletedNutritionLog)
+          .sort((a, b) => b.date.localeCompare(a.date))
+      );
     }
 
     if (routineLogDocs.length > 0) {
-      snapshot.routineLogs = routineLogDocs
-        .map((d) => this.stripServerFields(d) as unknown as CompletedRoutineLog)
-        .sort((a, b) => b.date.localeCompare(a.date));
+      snapshot.routineLogs = dedupeLogsByDate(
+        routineLogDocs
+          .map((d) => this.stripServerFields(d) as unknown as CompletedRoutineLog)
+          .sort((a, b) => b.date.localeCompare(a.date))
+      );
     }
 
     if (walkingDocs.length > 0) {
@@ -1274,7 +1560,13 @@ class CloudSyncEngine {
       );
     }
 
-    return { cloudHasData: true, snapshot, mealSystemsUpdatedAt };
+    return {
+      cloudHasData: true,
+      snapshot,
+      mealSystemsUpdatedAt,
+      workoutSystemsUpdatedAt,
+      boxingWorkoutsUpdatedAt,
+    };
   }
 
   async pushFullSnapshotToCloud(
@@ -1464,8 +1756,13 @@ class CloudSyncEngine {
       const lastSyncedUid =
         typeof window !== 'undefined' ? localStorage.getItem(LAST_SYNCED_UID_KEY) : null;
 
-      const { cloudHasData, snapshot: cloudSnapshot, mealSystemsUpdatedAt } =
-        await this.pullCloudSnapshot(uid);
+      const {
+        cloudHasData,
+        snapshot: cloudSnapshot,
+        mealSystemsUpdatedAt,
+        workoutSystemsUpdatedAt,
+        boxingWorkoutsUpdatedAt,
+      } = await this.pullCloudSnapshot(uid);
 
       const localIsModified = hasCustomLocalData(
         localSnapshot,
@@ -1536,16 +1833,30 @@ class CloudSyncEngine {
               }
             }
           }
+          if (refreshed.snapshot.workoutSystems) {
+            const workoutRoll = await this.resetStaleCloudWorkoutsIfNeeded(
+              uid,
+              refreshed.snapshot.workoutSystems,
+              refreshed.workoutSystemsUpdatedAt,
+              refreshed.snapshot.workoutLogs || []
+            );
+            refreshed.snapshot.workoutSystems = workoutRoll.workoutSystems;
+            refreshed.snapshot.workoutLogs = workoutRoll.workoutLogs;
+          }
           if (refreshed.snapshot.mealSystems) {
             const migratedMeals = await this.migrateMealSystemsIfNeeded(
               uid,
               refreshed.snapshot.mealSystems
             );
-            refreshed.snapshot.mealSystems = await this.resetStaleCloudMealSystemsIfNeeded(
+            const mealRoll = await this.resetStaleCloudMealSystemsIfNeeded(
               uid,
               migratedMeals,
-              refreshed.mealSystemsUpdatedAt
+              refreshed.mealSystemsUpdatedAt,
+              refreshed.snapshot.nutritionLogs || [],
+              refreshed.snapshot.dailyStates
             );
+            refreshed.snapshot.mealSystems = mealRoll.mealSystems;
+            refreshed.snapshot.nutritionLogs = mealRoll.nutritionLogs;
           }
           if (refreshed.snapshot.boxingWorkouts) {
             const boxingRes = localDb.ensureTwoBoxingSessions(
@@ -1569,6 +1880,15 @@ class CloudSyncEngine {
                 );
               }
             }
+            const boxingRoll = await this.resetStaleCloudBoxingIfNeeded(
+              uid,
+              refreshed.snapshot.boxingWorkouts,
+              refreshed.boxingWorkoutsUpdatedAt,
+              refreshed.snapshot.boxingLogs || [],
+              refreshed.snapshot.settings?.weightUnit || 'kg'
+            );
+            refreshed.snapshot.boxingWorkouts = boxingRoll.boxingWorkouts;
+            refreshed.snapshot.boxingLogs = boxingRoll.boxingLogs;
           }
           if (refreshed.snapshot.boxingLogs) {
             const logCleanup = reconcileBoxingLogsCleanup(refreshed.snapshot.boxingLogs);
@@ -1616,16 +1936,30 @@ class CloudSyncEngine {
             }
           }
         }
+        if (cloudSnapshot.workoutSystems) {
+          const workoutRoll = await this.resetStaleCloudWorkoutsIfNeeded(
+            uid,
+            cloudSnapshot.workoutSystems,
+            workoutSystemsUpdatedAt,
+            cloudSnapshot.workoutLogs || []
+          );
+          cloudSnapshot.workoutSystems = workoutRoll.workoutSystems;
+          cloudSnapshot.workoutLogs = workoutRoll.workoutLogs;
+        }
         if (cloudSnapshot.mealSystems) {
           const migratedMeals = await this.migrateMealSystemsIfNeeded(
             uid,
             cloudSnapshot.mealSystems
           );
-          cloudSnapshot.mealSystems = await this.resetStaleCloudMealSystemsIfNeeded(
+          const mealRoll = await this.resetStaleCloudMealSystemsIfNeeded(
             uid,
             migratedMeals,
-            mealSystemsUpdatedAt
+            mealSystemsUpdatedAt,
+            cloudSnapshot.nutritionLogs || [],
+            cloudSnapshot.dailyStates
           );
+          cloudSnapshot.mealSystems = mealRoll.mealSystems;
+          cloudSnapshot.nutritionLogs = mealRoll.nutritionLogs;
         }
         if (cloudSnapshot.boxingWorkouts) {
           const boxingRes = localDb.ensureTwoBoxingSessions(
@@ -1649,6 +1983,15 @@ class CloudSyncEngine {
               );
             }
           }
+          const boxingRoll = await this.resetStaleCloudBoxingIfNeeded(
+            uid,
+            cloudSnapshot.boxingWorkouts,
+            boxingWorkoutsUpdatedAt,
+            cloudSnapshot.boxingLogs || [],
+            cloudSnapshot.settings?.weightUnit || 'kg'
+          );
+          cloudSnapshot.boxingWorkouts = boxingRoll.boxingWorkouts;
+          cloudSnapshot.boxingLogs = boxingRoll.boxingLogs;
         }
         if (cloudSnapshot.boxingLogs) {
           const logCleanup = reconcileBoxingLogsCleanup(cloudSnapshot.boxingLogs);
@@ -1703,18 +2046,49 @@ class CloudSyncEngine {
     if (!this.isOnline()) return null;
     this.emit({ ...this.state, status: 'syncing', lastError: null });
     try {
-      const { cloudHasData, snapshot, mealSystemsUpdatedAt } = await this.pullCloudSnapshot(user.uid);
+      const {
+        cloudHasData,
+        snapshot,
+        mealSystemsUpdatedAt,
+        workoutSystemsUpdatedAt,
+        boxingWorkoutsUpdatedAt,
+      } = await this.pullCloudSnapshot(user.uid);
       if (cloudHasData) {
+        if (snapshot.workoutSystems) {
+          const workoutRoll = await this.resetStaleCloudWorkoutsIfNeeded(
+            user.uid,
+            snapshot.workoutSystems,
+            workoutSystemsUpdatedAt,
+            snapshot.workoutLogs || []
+          );
+          snapshot.workoutSystems = workoutRoll.workoutSystems;
+          snapshot.workoutLogs = workoutRoll.workoutLogs;
+        }
         if (snapshot.mealSystems) {
           const migratedMeals = await this.migrateMealSystemsIfNeeded(
             user.uid,
             snapshot.mealSystems
           );
-          snapshot.mealSystems = await this.resetStaleCloudMealSystemsIfNeeded(
+          const mealRoll = await this.resetStaleCloudMealSystemsIfNeeded(
             user.uid,
             migratedMeals,
-            mealSystemsUpdatedAt
+            mealSystemsUpdatedAt,
+            snapshot.nutritionLogs || [],
+            snapshot.dailyStates
           );
+          snapshot.mealSystems = mealRoll.mealSystems;
+          snapshot.nutritionLogs = mealRoll.nutritionLogs;
+        }
+        if (snapshot.boxingWorkouts) {
+          const boxingRoll = await this.resetStaleCloudBoxingIfNeeded(
+            user.uid,
+            snapshot.boxingWorkouts,
+            boxingWorkoutsUpdatedAt,
+            snapshot.boxingLogs || [],
+            snapshot.settings?.weightUnit || 'kg'
+          );
+          snapshot.boxingWorkouts = boxingRoll.boxingWorkouts;
+          snapshot.boxingLogs = boxingRoll.boxingLogs;
         }
         await this.persistSnapshotToLocal(snapshot);
         clearPendingBackupRestoreFlag();
