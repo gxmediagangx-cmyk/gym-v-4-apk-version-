@@ -1,4 +1,5 @@
-import { get, set } from 'idb-keyval';
+import { get as rawIdbGet, set as rawIdbSet } from 'idb-keyval';
+import { TimeoutCircuitBreaker, withTimeout, withVoidTimeout } from './boot-resilience';
 import {
   AppSettings,
   BoxingWorkout,
@@ -33,6 +34,44 @@ import {
   NUTRITION_PLAN_MIGRATION_FLAG_V3,
   reconcileNutritionPlanDefaults,
 } from './nutrition-helpers';
+
+const idbBreaker = new TimeoutCircuitBreaker(30000, 300000);
+const IDB_READ_TIMEOUT_MS = 800;
+const IDB_WRITE_TIMEOUT_MS = 1200;
+
+async function get<T>(key: IDBValidKey): Promise<T | undefined> {
+  if (idbBreaker.isOpen()) return undefined;
+  return withTimeout<T | undefined>(
+    rawIdbGet<T>(key),
+    IDB_READ_TIMEOUT_MS,
+    undefined,
+    () => idbBreaker.trip(),
+    () => idbBreaker.recordSuccess()
+  );
+}
+
+async function set(key: IDBValidKey, value: unknown): Promise<void> {
+  if (idbBreaker.isOpen()) return;
+  return withVoidTimeout(
+    rawIdbSet(key, value),
+    IDB_WRITE_TIMEOUT_MS,
+    () => idbBreaker.trip(),
+    () => idbBreaker.recordSuccess()
+  );
+}
+
+function hasMealCollectionChanged(before: MealSystem[], after: MealSystem[]): boolean {
+  if (before.length !== after.length) return true;
+  for (let i = 0; i < before.length; i++) {
+    const a = before[i].meals;
+    const b = after[i].meals;
+    if (a.length !== b.length) return true;
+    for (let j = 0; j < a.length; j++) {
+      if (a[j].id !== b[j].id) return true;
+    }
+  }
+  return false;
+}
 
 export const DEFAULT_DAILY_ROUTINES: DailyRoutineItem[] = [
   // MORNING ROUTINE
@@ -1859,7 +1898,12 @@ class LocalGymDatabase {
         const separated = this.separateCuesAndNotes(idbVal);
         const withVariants = this.ensureExerciseVariantsAndSplit(separated.systems);
         const withLowIntensity = this.ensureLowIntensityOsamaSplit(withVariants.systems);
-        this.healWorkoutStorage(withLowIntensity.systems);
+        const hasChanges =
+          separated.migrated || withVariants.migrated || withLowIntensity.migrated;
+        const missingMirror = !localStorage.getItem('osama_workout_systems');
+        if (hasChanges || missingMirror) {
+          void this.healWorkoutStorage(withLowIntensity.systems);
+        }
         return withLowIntensity.systems;
       }
 
@@ -1871,7 +1915,7 @@ class LocalGymDatabase {
           const separated = this.separateCuesAndNotes(parsed);
           const withVariants = this.ensureExerciseVariantsAndSplit(separated.systems);
           const withLowIntensity = this.ensureLowIntensityOsamaSplit(withVariants.systems);
-          this.healWorkoutStorage(withLowIntensity.systems);
+          void this.healWorkoutStorage(withLowIntensity.systems);
           return withLowIntensity.systems;
         }
       }
@@ -1992,7 +2036,11 @@ class LocalGymDatabase {
           deferFlag: true,
         });
         const merged = await this.mergeCustomMealsVault(migrated.systems);
-        await this.healMealStorage(merged);
+        const vaultChanged = hasMealCollectionChanged(migrated.systems, merged);
+        const missingMirror = !localStorage.getItem('osama_meal_systems');
+        if (migrated.migrated || vaultChanged || missingMirror) {
+          await this.healMealStorage(merged);
+        }
         this.markNutritionMigrationComplete(NUTRITION_PLAN_MIGRATION_FLAG_V3);
         return { systems: merged, migrated: migrated.migrated };
       }
@@ -2429,19 +2477,24 @@ class LocalGymDatabase {
   async loadBoxingWorkouts(): Promise<BoxingWorkout[]> {
     if (!this.isBrowser) return DEFAULT_BOXING_WORKOUTS;
     try {
-      const processRaw = (raw: BoxingWorkout[]) => {
+      const processRaw = (raw: BoxingWorkout[], forceHeal: boolean) => {
         const reconciled = this.ensureTwoBoxingSessions(raw);
         const defaultUpdated = this.ensureDefaultBoxingUpdated(reconciled.workouts);
         const normalized = this.normalizeBoxingWorkouts(defaultUpdated.workouts);
         const separated = migrateBoxingDrillCuesFromNotes(normalized);
-        this.healBoxingStorage(separated.workouts);
+        const hasChanges =
+          reconciled.migrated || defaultUpdated.migrated || separated.migrated;
+        const missingMirror = !localStorage.getItem('osama_boxing_workouts');
+        if (forceHeal || hasChanges || missingMirror) {
+          void this.healBoxingStorage(separated.workouts);
+        }
         return separated.workouts;
       };
 
       // 1. Primary IndexedDB
       const idbVal = await get<BoxingWorkout[]>('osama_boxing_workouts');
       if (idbVal && Array.isArray(idbVal) && idbVal.length > 0) {
-        return processRaw(idbVal);
+        return processRaw(idbVal, false);
       }
 
       // 2. Primary LocalStorage
@@ -2449,14 +2502,14 @@ class LocalGymDatabase {
       if (lsVal) {
         const parsed = JSON.parse(lsVal);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return processRaw(parsed);
+          return processRaw(parsed, true);
         }
       }
 
       // 3. Vault Backup in IndexedDB
       const vaultIdb = await get<BoxingWorkout[]>('osama_vault_boxing_workouts');
       if (vaultIdb && Array.isArray(vaultIdb) && vaultIdb.length > 0) {
-        return processRaw(vaultIdb);
+        return processRaw(vaultIdb, true);
       }
 
       // 4. Vault Backup in LocalStorage
@@ -2464,7 +2517,7 @@ class LocalGymDatabase {
       if (vaultLs) {
         const parsed = JSON.parse(vaultLs);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return processRaw(parsed);
+          return processRaw(parsed, true);
         }
       }
     } catch (e) {

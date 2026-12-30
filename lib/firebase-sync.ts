@@ -14,7 +14,8 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { get, set } from 'idb-keyval';
+import { get as rawIdbGet, set as rawIdbSet } from 'idb-keyval';
+import { TimeoutCircuitBreaker, withTimeout, withVoidTimeout } from './boot-resilience';
 import type { User } from 'firebase/auth';
 import { getFirebaseDb } from './firebase';
 import { handleFirestoreError } from './firebase';
@@ -78,6 +79,29 @@ import type {
   WalkingSession,
   WorkoutSystem,
 } from './types';
+
+const syncIdbBreaker = new TimeoutCircuitBreaker(30000, 300000);
+
+async function get<T>(key: IDBValidKey): Promise<T | undefined> {
+  if (syncIdbBreaker.isOpen()) return undefined;
+  return withTimeout<T | undefined>(
+    rawIdbGet<T>(key),
+    800,
+    undefined,
+    () => syncIdbBreaker.trip(),
+    () => syncIdbBreaker.recordSuccess()
+  );
+}
+
+async function set(key: IDBValidKey, value: unknown): Promise<void> {
+  if (syncIdbBreaker.isOpen()) return;
+  return withVoidTimeout(
+    rawIdbSet(key, value),
+    1200,
+    () => syncIdbBreaker.trip(),
+    () => syncIdbBreaker.recordSuccess()
+  );
+}
 
 type PendingOpKind =
   | 'profile'

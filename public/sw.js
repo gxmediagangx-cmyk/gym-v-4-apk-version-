@@ -1,5 +1,5 @@
 // Osama the best - Production Offline-First Service Worker
-const CACHE_NAME = 'osama-gym-cache-v11';
+const CACHE_NAME = 'osama-gym-cache-v13';
 
 const BASE_PATH = new URL(self.registration.scope).pathname.replace(/\/+$/, '');
 const APP_ROOT = `${BASE_PATH}/`;
@@ -18,7 +18,7 @@ const PRECACHE_ASSETS = [
   appUrl('/app-cover.jpg'),
 ];
 
-async function fetchWithTimeout(request, timeoutMs = 2500) {
+async function fetchWithTimeout(request, timeoutMs = 3500) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -28,9 +28,32 @@ async function fetchWithTimeout(request, timeoutMs = 2500) {
   }
 }
 
+async function safeCacheMatch(request, options) {
+  try {
+    return await caches.match(request, options);
+  } catch {
+    return undefined;
+  }
+}
+
+async function safeCachePut(request, response) {
+  try {
+    if (!response || response.status !== 200) return;
+    const cache = await caches.open(CACHE_NAME);
+    await cache.put(request, response);
+  } catch {
+    // Never let a corrupt or full CacheStorage break app loading
+  }
+}
+
 async function warmUrlsIntoCache(urls) {
   if (!Array.isArray(urls) || urls.length === 0) return;
-  const cache = await caches.open(CACHE_NAME);
+  let cache;
+  try {
+    cache = await caches.open(CACHE_NAME);
+  } catch {
+    return;
+  }
   await Promise.all(
     urls.map(async (rawUrl) => {
       try {
@@ -38,7 +61,7 @@ async function warmUrlsIntoCache(urls) {
         if (urlObj.origin !== self.location.origin) return;
         const existing = await cache.match(urlObj.href);
         if (!existing) {
-          const res = await fetch(urlObj.href, { cache: 'no-cache' });
+          const res = await fetchWithTimeout(urlObj.href, 4000);
           if (res && res.ok) {
             await cache.put(urlObj.href, res.clone());
           }
@@ -50,22 +73,17 @@ async function warmUrlsIntoCache(urls) {
   );
 }
 
-function extractNextStaticAssetUrls(htmlText) {
-  if (typeof htmlText !== 'string' || !htmlText) return [];
-  const matches = htmlText.match(/(?:\/[a-zA-Z0-9._-]+)*\/_next\/static\/[^"'\s<>\\)]+/g) || [];
-  return Array.from(new Set(matches));
-}
-
 // Install Event: Precaches core app shell
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => {
-        return cache.addAll(PRECACHE_ASSETS).catch((err) => {
+      .then((cache) =>
+        cache.addAll(PRECACHE_ASSETS).catch((err) => {
           console.warn('[SW] Precache non-blocking warning:', err);
-        });
-      })
+        })
+      )
+      .catch(() => undefined)
       .then(() => self.skipWaiting())
   );
 });
@@ -75,20 +93,21 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((cacheNames) => {
-        return Promise.all(
+      .then((cacheNames) =>
+        Promise.all(
           cacheNames.map((cache) => {
             if (cache !== CACHE_NAME) {
               return caches.delete(cache);
             }
           })
-        );
-      })
+        )
+      )
+      .catch(() => undefined)
       .then(() => self.clients.claim())
   );
 });
 
-// Client Cache Warming: Precaches runtime /_next/static JS & CSS bundles for instant offline reload
+// Client Cache Warming: Precaches runtime /_next/static JS & CSS bundles off the main thread
 self.addEventListener('message', (event) => {
   if (!event.data || event.data.type !== 'WARM_CACHE_URLS') return;
   const urls = Array.isArray(event.data.urls) ? event.data.urls : [];
@@ -97,7 +116,7 @@ self.addEventListener('message', (event) => {
   event.waitUntil(warmUrlsIntoCache(urls));
 });
 
-// Fetch Event: Offline-first caching strategy
+// Fetch Event: Offline-first caching strategy with safe error guards
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET' || !event.request.url.startsWith('http')) {
     return;
@@ -118,34 +137,27 @@ self.addEventListener('fetch', (event) => {
   const isLocalDevHost =
     url.hostname === 'localhost' || url.hostname === '127.0.0.1';
 
-  // 1. Navigation requests (HTML pages): Timeout-guarded Network-first with offline shell fallback
+  // 1. Navigation requests (HTML pages): Timeout-guarded Network-first with safe offline shell fallback
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetchWithTimeout(event.request, 4000)
+      fetchWithTimeout(event.request, 3500)
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             const responseClone = networkResponse.clone();
             const rootClone = networkResponse.clone();
-            const textClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseClone);
-              if (url.pathname === APP_ROOT || url.pathname === BASE_PATH) {
-                cache.put(APP_ROOT, rootClone);
-              }
-            });
-            textClone
-              .text()
-              .then((html) => warmUrlsIntoCache(extractNextStaticAssetUrls(html)))
-              .catch(() => {});
+            void safeCachePut(event.request, responseClone);
+            if (url.pathname === APP_ROOT || url.pathname === BASE_PATH) {
+              void safeCachePut(APP_ROOT, rootClone);
+            }
           }
           return networkResponse;
         })
         .catch(async () => {
-          const cachedPage = await caches.match(event.request, {
+          const cachedPage = await safeCacheMatch(event.request, {
             ignoreSearch: true,
           });
           if (cachedPage) return cachedPage;
-          const rootFallback = await caches.match(APP_ROOT, { ignoreSearch: true });
+          const rootFallback = await safeCacheMatch(APP_ROOT, { ignoreSearch: true });
           if (rootFallback) return rootFallback;
           return new Response(
             '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Osama The Best - Offline</title></head><body style="background:#0b0b0e;color:#ededf0;font-family:sans-serif;padding:24px;text-align:center;"><h2 style="color:#eed891;">App Loading Offline</h2><p style="color:#a1a1aa;font-size:14px;">Please open the app while online once to complete offline caching.</p><button onclick="window.location.reload()" style="background:#d4b26f;color:#000;border:none;padding:10px 20px;border-radius:10px;font-weight:bold;margin-top:12px;">Reload</button></body></html>',
@@ -157,25 +169,22 @@ self.addEventListener('fetch', (event) => {
   }
 
   // 2. Next.js static assets (_next/static/ JS & CSS):
-  //    On production/mobile PWA: Cache-first + background SWR for instant offline boot.
-  //    On local dev host: fast network-with-timeout fallback to cache (ignoreSearch for ?v= query strings).
+  //    Production/mobile PWA: Immutable content-hashed Cache-First (no redundant background fetches slowing boot).
+  //    Local dev host: fast network-with-timeout fallback to cache.
   if (url.pathname.includes('/_next/static/')) {
     if (isLocalDevHost) {
       event.respondWith(
         fetchWithTimeout(event.request, 2000)
           .then((networkResponse) => {
             if (networkResponse && networkResponse.status === 200) {
-              const responseClone = networkResponse.clone();
-              caches.open(CACHE_NAME).then((cache) => {
-                cache.put(event.request, responseClone);
-              });
+              void safeCachePut(event.request, networkResponse.clone());
             }
             return networkResponse;
           })
           .catch(async () => {
-            const exact = await caches.match(event.request);
+            const exact = await safeCacheMatch(event.request);
             if (exact) return exact;
-            const loose = await caches.match(event.request, { ignoreSearch: true });
+            const loose = await safeCacheMatch(event.request, { ignoreSearch: true });
             return loose || Response.error();
           })
       );
@@ -183,35 +192,28 @@ self.addEventListener('fetch', (event) => {
     }
 
     event.respondWith(
-      caches.match(event.request, { ignoreSearch: true }).then((cachedResponse) => {
-        const fetchPromise = fetch(event.request)
+      safeCacheMatch(event.request, { ignoreSearch: true }).then((cachedResponse) => {
+        if (cachedResponse) return cachedResponse;
+        return fetchWithTimeout(event.request, 4500)
           .then((networkResponse) => {
             if (networkResponse && networkResponse.status === 200) {
-              const responseClone = networkResponse.clone();
-              caches.open(CACHE_NAME).then((cache) => {
-                cache.put(event.request, responseClone);
-              });
+              void safeCachePut(event.request, networkResponse.clone());
             }
             return networkResponse;
           })
-          .catch(() => cachedResponse || Response.error());
-
-        return cachedResponse || fetchPromise;
+          .catch(() => Response.error());
       })
     );
     return;
   }
 
-  // 3. Static assets (images, icons, fonts, manifest): Stale-While-Revalidate
+  // 3. Static assets (images, icons, fonts, manifest): Safe Stale-While-Revalidate
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then((cachedResponse) => {
-      const fetchPromise = fetch(event.request)
+    safeCacheMatch(event.request, { ignoreSearch: true }).then((cachedResponse) => {
+      const fetchPromise = fetchWithTimeout(event.request, 4000)
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
-            const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseClone);
-            });
+            void safeCachePut(event.request, networkResponse.clone());
           }
           return networkResponse;
         })

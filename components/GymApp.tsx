@@ -73,6 +73,7 @@ import { useFirebaseAuth } from '@/components/auth/FirebaseAuthProvider';
 import { useOnlineStatus } from '@/hooks/use-online';
 import { firebaseSync } from '@/lib/firebase-sync';
 import type { AppDataSnapshot, CloudSyncState } from '@/lib/firebase-sync-helpers';
+import { resolveInitialTab } from '@/lib/boot-resilience';
 
 function readLocalDailyMetrics(dateKey: string): AutoSaveDailyMetrics {
   if (typeof window === 'undefined' || !dateKey) return {};
@@ -184,12 +185,18 @@ export function GymApp() {
   const { user, authReady, openAuthModal } = useFirebaseAuth();
   const isOnline = useOnlineStatus();
   const [mounted, setMounted] = useState(false);
+  const [dataReady, setDataReady] = useState(false);
+  const [loadingSlow, setLoadingSlow] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('workouts');
+  const [visitedTabs, setVisitedTabs] = useState<Set<ActiveTab>>(
+    () => new Set<ActiveTab>(['workouts'])
+  );
   const [analyticsSubTab, setAnalyticsSubTab] = useState<'overview' | 'streaks'>('overview');
   const [syncRevision, setSyncRevision] = useState(0);
   const [syncState, setSyncState] = useState<CloudSyncState>(() => firebaseSync.getState());
   const [signedOutBannerHidden, setSignedOutBannerHidden] = useState(false);
   const reconciledUidRef = React.useRef<string | null>(null);
+  const bootEscapeRef = React.useRef<(() => void) | null>(null);
 
   // Core App State
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -267,7 +274,17 @@ export function GymApp() {
     return () => clearTimeout(t);
   }, [autoSaveNotice]);
 
-  // Persist active tab across mobile reloads/offline sessions
+  const navigateToTab = React.useCallback((tab: ActiveTab) => {
+    setActiveTab(tab);
+    setVisitedTabs((prev) => {
+      if (prev.has(tab)) return prev;
+      const next = new Set(prev);
+      next.add(tab);
+      return next;
+    });
+  }, []);
+
+  // Persist active tab to localStorage
   useEffect(() => {
     if (!mounted || typeof window === 'undefined') return;
     try {
@@ -279,8 +296,51 @@ export function GymApp() {
 
   // Load from Storage + apply automatic 5:00 AM new-day temporary notes rollover
   useEffect(() => {
+    let didFinishBoot = false;
+    let isCancelled = false;
+    let persistStorageTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const slowTimer = setTimeout(() => {
+      if (!didFinishBoot && !isCancelled) setLoadingSlow(true);
+    }, 2200);
+
+    // Hard watchdog: never leave the user stuck on the loading screen forever.
+    // Note: dataReady remains false until real storage reads finish, preventing
+    // rollover or cloud sync from ever overwriting saved data with defaults.
+    const watchdogTimer = setTimeout(() => {
+      if (!didFinishBoot && !isCancelled) {
+        didFinishBoot = true;
+        setMounted(true);
+      }
+    }, 3500);
+
+    bootEscapeRef.current = () => {
+      if (!didFinishBoot) {
+        didFinishBoot = true;
+        clearTimeout(slowTimer);
+        clearTimeout(watchdogTimer);
+        setMounted(true);
+      }
+    };
+
     async function initData() {
       try {
+        const todayKey = getTodayDateKey();
+        const savedTab =
+          typeof window !== 'undefined'
+            ? (() => {
+                try {
+                  return resolveInitialTab(
+                    localStorage.getItem(ACTIVE_TAB_STORAGE_KEY),
+                    VALID_TABS,
+                    'workouts'
+                  );
+                } catch {
+                  return 'workouts' as ActiveTab;
+                }
+              })()
+            : 'workouts';
+
         const [
           savedSettings,
           savedWorkouts,
@@ -292,6 +352,7 @@ export function GymApp() {
           savedNutritionLogs,
           savedRoutineLogs,
           savedRoutines,
+          initialGripReps,
         ] = await Promise.all([
           localDb.loadSettings(),
           localDb.loadWorkoutSystems(),
@@ -303,9 +364,11 @@ export function GymApp() {
           localDb.loadNutritionLogs(),
           localDb.loadRoutineLogs(),
           localDb.loadDailyRoutines(),
+          localDb.loadHandGripReps(todayKey),
         ]);
+        if (isCancelled) return;
+
         const savedMeals = savedMealsResult.systems;
-        const todayKey = getTodayDateKey();
         const lastDateKey =
           typeof window !== 'undefined'
             ? localStorage.getItem(NOTES_LAST_FITNESS_DATE_KEY)
@@ -320,6 +383,7 @@ export function GymApp() {
         let finalNutritionLogs = dedupeLogsByDate(savedNutritionLogs);
         const finalRoutineLogs = dedupeLogsByDate(savedRoutineLogs);
         const autoSavedParts: string[] = [];
+        const pendingLocalSaves: Array<Promise<void>> = [];
 
         // 1. NUTRITION ROLLOVER: Auto-save yesterday's report BEFORE clearing checks
         const shouldResetMeals = shouldAutoResetMealsForNewDay(lastMealResetKey, todayKey);
@@ -332,7 +396,7 @@ export function GymApp() {
           });
           if (autoNutrLog) {
             finalNutritionLogs = upsertLogByDate(finalNutritionLogs, autoNutrLog);
-            await localDb.saveNutritionLogs(finalNutritionLogs);
+            pendingLocalSaves.push(localDb.saveNutritionLogs(finalNutritionLogs));
             void firebaseSync.syncNutritionLogImmediate(autoNutrLog);
             autoSavedParts.push('Nutrition');
           }
@@ -344,7 +408,7 @@ export function GymApp() {
         const finalMeals = mealRollover.systems;
 
         if (mealRollover.changed) {
-          await localDb.saveMealSystems(finalMeals);
+          pendingLocalSaves.push(localDb.saveMealSystems(finalMeals));
           void firebaseSync.syncMealSystemsImmediate(finalMeals);
         } else if (savedMealsResult.migrated) {
           firebaseSync.queueMealSystemsSync(finalMeals);
@@ -377,7 +441,7 @@ export function GymApp() {
               finalWorkoutLogs = upsertLogById(finalWorkoutLogs, log);
               void firebaseSync.syncWorkoutLogImmediate(log);
             }
-            await localDb.saveWorkoutLogs(finalWorkoutLogs);
+            pendingLocalSaves.push(localDb.saveWorkoutLogs(finalWorkoutLogs));
             autoSavedParts.push('Gym');
           }
           if (workoutRoll.changed) {
@@ -396,7 +460,7 @@ export function GymApp() {
               finalBoxingLogs = upsertLogById(finalBoxingLogs, log);
               void firebaseSync.syncBoxingLogImmediate(log);
             }
-            await localDb.saveBoxingLogs(finalBoxingLogs);
+            pendingLocalSaves.push(localDb.saveBoxingLogs(finalBoxingLogs));
             autoSavedParts.push('Boxing');
           }
           if (boxingRoll.changed) {
@@ -417,18 +481,23 @@ export function GymApp() {
 
         if (notesAfterSave.workoutsChanged || finalWorkouts !== savedWorkouts) {
           finalWorkouts = notesAfterSave.workoutSystems;
-          await localDb.saveWorkoutSystems(finalWorkouts);
+          pendingLocalSaves.push(localDb.saveWorkoutSystems(finalWorkouts));
           firebaseSync.queueWorkoutSystemsSync(finalWorkouts);
         }
         if (notesAfterSave.boxingChanged || finalBoxing !== savedBoxingWorkouts) {
           finalBoxing = notesAfterSave.boxingWorkouts;
-          await localDb.saveBoxingWorkouts(finalBoxing);
+          pendingLocalSaves.push(localDb.saveBoxingWorkouts(finalBoxing));
           firebaseSync.queueBoxingWorkoutsSync(finalBoxing);
         }
         if (rolled.routinesChanged) {
-          await localDb.saveDailyRoutines(rolled.dailyRoutines);
+          pendingLocalSaves.push(localDb.saveDailyRoutines(rolled.dailyRoutines));
           firebaseSync.queueDailyRoutinesSync(rolled.dailyRoutines);
         }
+
+        if (pendingLocalSaves.length > 0) {
+          await Promise.all(pendingLocalSaves);
+        }
+
         if (typeof window !== 'undefined') {
           try {
             if (rolled.shouldClearDrafts) {
@@ -436,24 +505,24 @@ export function GymApp() {
             }
             localStorage.setItem(NOTES_LAST_FITNESS_DATE_KEY, rolled.nextLastDateKey);
             localStorage.setItem(NUTRITION_LAST_RESET_DATE_KEY, todayKey);
-
-            const savedTab = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as ActiveTab | null;
-            if (savedTab && VALID_TABS.includes(savedTab)) {
-              setActiveTab(savedTab);
-            }
           } catch {
             // Ignore localStorage access errors
           }
         }
 
-        const todayKeyForGrip = getTodayDateKey();
-        const initialGripReps = await localDb.loadHandGripReps(todayKeyForGrip);
-
+        settingsRef.current = savedSettings;
+        workoutSystemsRef.current = finalWorkouts;
+        mealSystemsRef.current = finalMeals;
+        boxingWorkoutsRef.current = finalBoxing;
         workoutLogsRef.current = finalWorkoutLogs;
         boxingLogsRef.current = finalBoxingLogs;
         nutritionLogsRef.current = finalNutritionLogs;
         routineLogsRef.current = finalRoutineLogs;
 
+        if (!didFinishBoot) {
+          setActiveTab(savedTab);
+          setVisitedTabs(new Set<ActiveTab>([savedTab]));
+        }
         setSettings(savedSettings);
         setWorkoutSystems(finalWorkouts);
         setMealSystems(finalMeals);
@@ -465,6 +534,7 @@ export function GymApp() {
         setRoutineLogs(finalRoutineLogs);
         setLiveRoutines(rolled.dailyRoutines);
         setLiveHandGripReps(initialGripReps);
+        setDataReady(true);
 
         if (autoSavedParts.length > 0) {
           const label =
@@ -474,20 +544,36 @@ export function GymApp() {
           setAutoSaveNotice(`Saved yesterday's ${label} report automatically before the 5:00 AM reset.`);
         }
 
-        // Request browser persistent storage lock to protect against phone storage cleaners
-        localDb.requestPersistentStorage();
+        // Defer browser persistent storage request until after first paint so boot stays snappy
+        persistStorageTimer = setTimeout(() => {
+          void localDb.requestPersistentStorage();
+        }, 2500);
       } catch (e) {
         console.error('Error loading data', e);
+        setDataReady(true);
       }
     }
     initData().finally(() => {
-      setMounted(true);
+      if (!didFinishBoot && !isCancelled) {
+        didFinishBoot = true;
+        setMounted(true);
+      }
+      clearTimeout(slowTimer);
+      clearTimeout(watchdogTimer);
     });
+
+    return () => {
+      isCancelled = true;
+      bootEscapeRef.current = null;
+      clearTimeout(slowTimer);
+      clearTimeout(watchdogTimer);
+      if (persistStorageTimer) clearTimeout(persistStorageTimer);
+    };
   }, []);
 
   // Live 5:00 AM rollover watcher if app stays open across fitness days
   useEffect(() => {
-    if (!mounted || typeof window === 'undefined') return;
+    if (!dataReady || typeof window === 'undefined') return;
 
     const checkRollover = async () => {
       try {
@@ -622,7 +708,7 @@ export function GymApp() {
       document.removeEventListener('visibilitychange', handleVisibility);
       clearInterval(interval);
     };
-  }, [mounted]);
+  }, [dataReady]);
 
   // Subscribe to cloud sync engine status
   useEffect(() => {
@@ -632,21 +718,45 @@ export function GymApp() {
   }, []);
 
   const applyRestoredSnapshotToState = (snapshot: Partial<AppDataSnapshot>) => {
-    if (snapshot.settings) setSettings(snapshot.settings);
-    if (snapshot.workoutSystems) setWorkoutSystems(snapshot.workoutSystems);
-    if (snapshot.mealSystems) setMealSystems(snapshot.mealSystems);
+    if (snapshot.settings) {
+      settingsRef.current = snapshot.settings;
+      setSettings(snapshot.settings);
+    }
+    if (snapshot.workoutSystems) {
+      workoutSystemsRef.current = snapshot.workoutSystems;
+      setWorkoutSystems(snapshot.workoutSystems);
+    }
+    if (snapshot.mealSystems) {
+      mealSystemsRef.current = snapshot.mealSystems;
+      setMealSystems(snapshot.mealSystems);
+    }
     if (snapshot.walkingSessions) setWalkingSessions(snapshot.walkingSessions);
-    if (snapshot.workoutLogs) setWorkoutLogs(snapshot.workoutLogs);
-    if (snapshot.boxingWorkouts) setBoxingWorkouts(snapshot.boxingWorkouts);
-    if (snapshot.boxingLogs) setBoxingLogs(snapshot.boxingLogs);
-    if (snapshot.nutritionLogs) setNutritionLogs(snapshot.nutritionLogs);
-    if (snapshot.routineLogs) setRoutineLogs(snapshot.routineLogs);
+    if (snapshot.workoutLogs) {
+      workoutLogsRef.current = snapshot.workoutLogs;
+      setWorkoutLogs(snapshot.workoutLogs);
+    }
+    if (snapshot.boxingWorkouts) {
+      boxingWorkoutsRef.current = snapshot.boxingWorkouts;
+      setBoxingWorkouts(snapshot.boxingWorkouts);
+    }
+    if (snapshot.boxingLogs) {
+      boxingLogsRef.current = snapshot.boxingLogs;
+      setBoxingLogs(snapshot.boxingLogs);
+    }
+    if (snapshot.nutritionLogs) {
+      nutritionLogsRef.current = snapshot.nutritionLogs;
+      setNutritionLogs(snapshot.nutritionLogs);
+    }
+    if (snapshot.routineLogs) {
+      routineLogsRef.current = snapshot.routineLogs;
+      setRoutineLogs(snapshot.routineLogs);
+    }
     setSyncRevision((prev) => prev + 1);
   };
 
-  // Reconcile cloud and local IndexedDB mirror whenever auth state settles
+  // Reconcile cloud and local IndexedDB mirror quietly after local hydration completes
   useEffect(() => {
-    if (!mounted || !authReady) return;
+    if (!dataReady || !authReady) return;
 
     if (!user) {
       reconciledUidRef.current = null;
@@ -658,21 +768,25 @@ export function GymApp() {
     reconciledUidRef.current = user.uid;
 
     let cancelled = false;
-    firebaseSync
-      .reconcileOnSignIn(user)
-      .then(({ restoredSnapshot }) => {
-        if (!cancelled && restoredSnapshot) {
-          applyRestoredSnapshotToState(restoredSnapshot);
-        }
-      })
-      .catch((err) => {
-        console.warn('Cloud reconciliation note:', err);
-      });
+    const deferTimer = setTimeout(() => {
+      if (cancelled) return;
+      firebaseSync
+        .reconcileOnSignIn(user)
+        .then(({ restoredSnapshot }) => {
+          if (!cancelled && restoredSnapshot) {
+            applyRestoredSnapshotToState(restoredSnapshot);
+          }
+        })
+        .catch((err) => {
+          console.warn('Cloud reconciliation note:', err);
+        });
+    }, 350);
 
     return () => {
       cancelled = true;
+      clearTimeout(deferTimer);
     };
-  }, [mounted, authReady, user]);
+  }, [dataReady, authReady, user]);
 
   const handleUpdateSettings = (newSettings: AppSettings) => {
     setSettings(newSettings);
@@ -910,10 +1024,27 @@ export function GymApp() {
 
   if (!mounted) {
     return (
-      <div className="min-h-screen bg-[#0b0b0e] flex items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
+      <div className="min-h-screen bg-[#0b0b0e] flex items-center justify-center px-6">
+        <div className="flex flex-col items-center gap-3 text-center">
           <div className="h-9 w-9 animate-spin rounded-full border-2 border-[#d4b26f] border-t-transparent" />
-          <span className="font-mono text-xs uppercase tracking-widest text-[#d4b26f]/80">Loading Osama App...</span>
+          <span className="font-mono text-xs uppercase tracking-widest text-[#d4b26f]/85">
+            Loading Osama App...
+          </span>
+          {loadingSlow && (
+            <button
+              type="button"
+              onClick={() => {
+                if (bootEscapeRef.current) {
+                  bootEscapeRef.current();
+                } else {
+                  setMounted(true);
+                }
+              }}
+              className="mt-2 rounded-xl border border-[#d4b26f]/40 bg-[#d4b26f]/12 px-4 py-2 text-xs font-bold text-[#eed891] hover:bg-[#d4b26f]/20 active:scale-95 transition cursor-pointer"
+            >
+              Open Now
+            </button>
+          )}
         </div>
       </div>
     );
@@ -943,7 +1074,7 @@ export function GymApp() {
         exerciseStreakSessions={exerciseAnalytics.currentStreakSessions}
         onOpenStreaks={() => {
           setAnalyticsSubTab('streaks');
-          setActiveTab('history');
+          navigateToTab('history');
           if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         currentThemeId={settings.themeId || 'gold'}
@@ -958,7 +1089,7 @@ export function GymApp() {
           if (!user) {
             openAuthModal();
           } else {
-            setActiveTab('settings');
+            navigateToTab('settings');
             if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
           }
         }}
@@ -976,7 +1107,7 @@ export function GymApp() {
                 type="button"
                 onClick={() => {
                   soundManager.playClickPop();
-                  setActiveTab('settings');
+                  navigateToTab('settings');
                   if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
                 className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition active:scale-[0.99] cursor-pointer ${
@@ -1064,6 +1195,15 @@ export function GymApp() {
           </div>
         )}
 
+      {!dataReady && (
+        <div className="mx-auto w-full max-w-[430px] px-3.5 pt-2">
+          <div className="flex items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/12 px-3 py-2 text-[11px] font-bold text-amber-200">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-300 shrink-0" />
+            <span>Finishing local data restore — cloud sync will resume in a moment.</span>
+          </div>
+        </div>
+      )}
+
       {autoSaveNotice && (
         <div className="mx-auto w-full max-w-[430px] px-3.5 pt-2">
           <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-3 py-2 text-[11px] font-bold text-emerald-200">
@@ -1083,111 +1223,123 @@ export function GymApp() {
         </div>
       )}
 
-      {/* Main View Area - Persistent Tab Views (Never unmounted so active workouts, timers, and notes are 100% preserved) */}
+      {/* Main View Area - Lazy-first persistent tabs (mounts only active tab on boot, keeps visited tabs alive so timers & drafts are preserved) */}
       <main className="mx-auto w-full max-w-[430px] flex-1 px-3.5 pt-3.5">
-        <div className={activeTab === 'workouts' ? 'block' : 'hidden'}>
-          <WorkoutSystemView
-            systems={workoutSystems}
-            settings={settings}
-            workoutLogs={workoutLogs}
-            onUpdateSystems={handleUpdateWorkoutSystems}
-            onSaveSessionLog={handleSaveSessionLog}
-            onTriggerRestTimer={handleTriggerRestTimer}
-            onOpenTimer={isTimerEnabled ? handleOpenTimer : undefined}
-            onOpenAIExport={() => setIsAIModalOpen(true)}
-            onActiveSessionChange={setIsWorkoutActive}
-          />
-        </div>
+        {visitedTabs.has('workouts') && (
+          <div className={activeTab === 'workouts' ? 'block' : 'hidden'}>
+            <WorkoutSystemView
+              systems={workoutSystems}
+              settings={settings}
+              workoutLogs={workoutLogs}
+              onUpdateSystems={handleUpdateWorkoutSystems}
+              onSaveSessionLog={handleSaveSessionLog}
+              onTriggerRestTimer={handleTriggerRestTimer}
+              onOpenTimer={isTimerEnabled ? handleOpenTimer : undefined}
+              onOpenAIExport={() => setIsAIModalOpen(true)}
+              onActiveSessionChange={setIsWorkoutActive}
+            />
+          </div>
+        )}
 
-        <div className={activeTab === 'boxing' ? 'block' : 'hidden'}>
-          <BoxingSystemView
-            workouts={boxingWorkouts}
-            boxingLogs={boxingLogs}
-            settings={settings}
-            onUpdateWorkouts={handleUpdateBoxingWorkouts}
-            onSaveBoxingLog={handleSaveBoxingLog}
-            onDeleteBoxingLog={handleDeleteBoxingLog}
-            onUpdateSettings={handleUpdateSettings}
-            onActiveSessionChange={setIsBoxingActive}
-            timerForceOpenTrigger={boxingTimerForceOpenTrigger}
-          />
-        </div>
+        {visitedTabs.has('boxing') && (
+          <div className={activeTab === 'boxing' ? 'block' : 'hidden'}>
+            <BoxingSystemView
+              workouts={boxingWorkouts}
+              boxingLogs={boxingLogs}
+              settings={settings}
+              onUpdateWorkouts={handleUpdateBoxingWorkouts}
+              onSaveBoxingLog={handleSaveBoxingLog}
+              onDeleteBoxingLog={handleDeleteBoxingLog}
+              onUpdateSettings={handleUpdateSettings}
+              onActiveSessionChange={setIsBoxingActive}
+              timerForceOpenTrigger={boxingTimerForceOpenTrigger}
+            />
+          </div>
+        )}
 
-        <div className={activeTab === 'routines' ? 'block' : 'hidden'}>
-          <DailyRoutinesView
-            onTriggerRestTimer={handleTriggerRestTimer}
-            userName={settings.userName}
-            weightUnit={settings.weightUnit}
-            routineLogs={routineLogs}
-            onSaveRoutineLog={handleSaveRoutineLog}
-            onDeleteRoutineLog={handleDeleteRoutineLog}
-            onLiveStateChange={(nextRoutines, nextGrip) => {
-              setLiveRoutines(nextRoutines);
-              setLiveHandGripReps(nextGrip);
-            }}
-            syncRevision={syncRevision}
-          />
-        </div>
+        {visitedTabs.has('routines') && (
+          <div className={activeTab === 'routines' ? 'block' : 'hidden'}>
+            <DailyRoutinesView
+              onTriggerRestTimer={handleTriggerRestTimer}
+              userName={settings.userName}
+              weightUnit={settings.weightUnit}
+              routineLogs={routineLogs}
+              onSaveRoutineLog={handleSaveRoutineLog}
+              onDeleteRoutineLog={handleDeleteRoutineLog}
+              onLiveStateChange={(nextRoutines, nextGrip) => {
+                setLiveRoutines(nextRoutines);
+                setLiveHandGripReps(nextGrip);
+              }}
+              syncRevision={syncRevision}
+            />
+          </div>
+        )}
 
-        <div className={activeTab === 'meals' ? 'block' : 'hidden'}>
-          <MealSystemView
-            mealSystems={mealSystems}
-            walkingSessions={walkingSessions}
-            nutritionLogs={nutritionLogs}
-            settings={settings}
-            onUpdateMealSystems={handleUpdateMealSystems}
-            onUpdateWalkingSessions={handleUpdateWalkingSessions}
-            onSaveNutritionLog={handleSaveNutritionLog}
-            onDeleteNutritionLog={handleDeleteNutritionLog}
-            onDailyMetricsChange={() => setDailyMetricsRevision((prev) => prev + 1)}
-            syncRevision={syncRevision}
-          />
-        </div>
+        {visitedTabs.has('meals') && (
+          <div className={activeTab === 'meals' ? 'block' : 'hidden'}>
+            <MealSystemView
+              mealSystems={mealSystems}
+              walkingSessions={walkingSessions}
+              nutritionLogs={nutritionLogs}
+              settings={settings}
+              onUpdateMealSystems={handleUpdateMealSystems}
+              onUpdateWalkingSessions={handleUpdateWalkingSessions}
+              onSaveNutritionLog={handleSaveNutritionLog}
+              onDeleteNutritionLog={handleDeleteNutritionLog}
+              onDailyMetricsChange={() => setDailyMetricsRevision((prev) => prev + 1)}
+              syncRevision={syncRevision}
+            />
+          </div>
+        )}
 
-        <div className={activeTab === 'history' ? 'block' : 'hidden'}>
-          <HistoryView
-            workoutLogs={workoutLogs}
-            boxingLogs={boxingLogs}
-            nutritionLogs={nutritionLogs}
-            routineLogs={routineLogs}
-            routines={liveRoutines}
-            handGripReps={liveHandGripReps}
-            dailyMetricsRevision={dailyMetricsRevision}
-            mealSystems={mealSystems}
-            workoutSystems={workoutSystems}
-            walkingSessions={walkingSessions}
-            settings={settings}
-            activeSubTab={analyticsSubTab}
-            onSubTabChange={setAnalyticsSubTab}
-            onDeleteLog={handleDeleteLog}
-            onDeleteBoxingLog={handleDeleteBoxingLog}
-            onDeleteNutritionLog={handleDeleteNutritionLog}
-            onDeleteRoutineLog={handleDeleteRoutineLog}
-            onOpenSettingsBackup={() => {
-              setActiveTab('settings');
-              if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-          />
-        </div>
+        {visitedTabs.has('history') && (
+          <div className={activeTab === 'history' ? 'block' : 'hidden'}>
+            <HistoryView
+              workoutLogs={workoutLogs}
+              boxingLogs={boxingLogs}
+              nutritionLogs={nutritionLogs}
+              routineLogs={routineLogs}
+              routines={liveRoutines}
+              handGripReps={liveHandGripReps}
+              dailyMetricsRevision={dailyMetricsRevision}
+              mealSystems={mealSystems}
+              workoutSystems={workoutSystems}
+              walkingSessions={walkingSessions}
+              settings={settings}
+              activeSubTab={analyticsSubTab}
+              onSubTabChange={setAnalyticsSubTab}
+              onDeleteLog={handleDeleteLog}
+              onDeleteBoxingLog={handleDeleteBoxingLog}
+              onDeleteNutritionLog={handleDeleteNutritionLog}
+              onDeleteRoutineLog={handleDeleteRoutineLog}
+              onOpenSettingsBackup={() => {
+                navigateToTab('settings');
+                if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          </div>
+        )}
 
-        <div className={activeTab === 'settings' ? 'block' : 'hidden'}>
-          <SettingsView
-            settings={settings}
-            workoutSystems={workoutSystems}
-            mealSystems={mealSystems}
-            walkingSessions={walkingSessions}
-            workoutLogs={workoutLogs}
-            boxingWorkouts={boxingWorkouts}
-            boxingLogs={boxingLogs}
-            nutritionLogs={nutritionLogs}
-            routineLogs={routineLogs}
-            onUpdateSettings={handleUpdateSettings}
-            onRestoreFullData={handleRestoreFullData}
-            syncState={syncState}
-            onSyncNow={handleSyncNow}
-            onRestoreFromCloud={handleRestoreFromCloud}
-          />
-        </div>
+        {visitedTabs.has('settings') && (
+          <div className={activeTab === 'settings' ? 'block' : 'hidden'}>
+            <SettingsView
+              settings={settings}
+              workoutSystems={workoutSystems}
+              mealSystems={mealSystems}
+              walkingSessions={walkingSessions}
+              workoutLogs={workoutLogs}
+              boxingWorkouts={boxingWorkouts}
+              boxingLogs={boxingLogs}
+              nutritionLogs={nutritionLogs}
+              routineLogs={routineLogs}
+              onUpdateSettings={handleUpdateSettings}
+              onRestoreFullData={handleRestoreFullData}
+              syncState={syncState}
+              onSyncNow={handleSyncNow}
+              onRestoreFromCloud={handleRestoreFromCloud}
+            />
+          </div>
+        )}
       </main>
 
       {/* Dynamic Rest Timer */}
@@ -1214,7 +1366,7 @@ export function GymApp() {
         <BottomNav
           activeTab={activeTab}
           onTabChange={(tab) => {
-            setActiveTab(tab);
+            navigateToTab(tab);
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           pendingSetsCount={pendingSets}
@@ -1441,7 +1593,7 @@ export function GymApp() {
               <button
                 onClick={() => {
                   setIsAIModalOpen(false);
-                  setActiveTab('history');
+                  navigateToTab('history');
                 }}
                 className="text-[#eed891] hover:underline font-bold"
               >
